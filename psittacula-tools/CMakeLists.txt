@@ -42,6 +42,12 @@ add_library(${PSITTACULA_TOOLS_NAME} STATIC
 	${SRC_DIR}/tool_file_list.h
 	${SRC_DIR}/tool_file_copy.cpp
 	${SRC_DIR}/tool_file_copy.h
+	${SRC_DIR}/tool_project_memory_search.h
+	${SRC_DIR}/tool_project_memory_search.cpp
+	${SRC_DIR}/tool_project_memory_store.h
+	${SRC_DIR}/tool_project_memory_store.cpp
+	${SRC_DIR}/tool_project_task_manage.h
+	${SRC_DIR}/tool_project_task_manage.cpp
 	${SRC_DIR}/tool_web_fetch.cpp
 	${SRC_DIR}/tool_web_fetch.h
 	${SRC_DIR}/tool_run_command.cpp

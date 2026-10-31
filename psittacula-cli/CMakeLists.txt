@@ -20,6 +20,7 @@ add_library(${PSITTACULA_CLI_NAME} STATIC
 	${INCLUDE_DIR}/format_util.h
 	${INCLUDE_DIR}/llm_connectivity_checker.h
 	${INCLUDE_DIR}/model.h
+	${INCLUDE_DIR}/project_memory_db.h
 	${INCLUDE_DIR}/utf8_util.h
 	${INCLUDE_DIR}/working_dir.h
 	${SRC_DIR}/ai_client_impl.cpp
@@ -41,6 +42,7 @@ add_library(${PSITTACULA_CLI_NAME} STATIC
 	${SRC_DIR}/http_client.cpp
 	${SRC_DIR}/http_client.h
 	${SRC_DIR}/model.cpp
+	${SRC_DIR}/project_memory_db.cpp
 	${SRC_DIR}/response_readers.cpp
 	${SRC_DIR}/response_readers.h
 	${SRC_DIR}/default_rule_provider.h
