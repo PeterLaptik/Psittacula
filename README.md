@@ -25,8 +25,9 @@ _______________________________________________________
 - **Streaming SSE output** with a live spinner, token/context usage bar.
 - **Reasoning display**: `reasoning_content` / `reasoning` / `thinking` chunks are rendered
   and can be hidden (`/reasoning false`).
-- **Agent tools** (14): file create/read/modify/search/list/remove/copy/move, directory
-  create/delete, binary files via base64, web fetch, shell commands.
+- **Agent tools** (17): file create/read/modify/search/list/remove/copy/move, directory
+  create/delete, binary files via base64, web fetch, shell commands, plus a persistent
+  project memory: rules, decisions and tasks are stored in and survive between agent sessions and restarts.
 - **Sandbox**: all file tools and command working directories are confined to the *project
   directory*; escapes are rejected with a `permission_denied` tool error the model can understand.
 - **Confirmation gate**: shell commands always ask (y/n); non-GET web requests ask as well.
@@ -96,6 +97,10 @@ $HOME/Psittacula                        (POSIX default workdir)
 ├── projects/    default sandbox for the agent's file tools
 └── logs/        dialogue log files (dialogue_*.txt) and dumps
 ```
+
+The project memory file (`.psittacula/project_memory.json`) lives inside the **project**
+(sandbox) directory itself, not in the workdir — so it travels with the project and stays
+strictly sandbox-confined.
 
 ---
 
@@ -188,6 +193,9 @@ All path arguments accept an **absolute path or a path relative to the project (
 | `remove_file`, `copy_file`, `move_file` | File operations, all sandbox-checked (source **and** destination). |
 | `create_dir`, `delete_directory` | Directory create; delete of an **empty** directory only. |
 | `file_search` | Plain-text or regex search over a tree; binary files skipped; match/size caps; `truncated` flag. |
+| `project_memory_store` | Store one fact ("remember this …") into the persistent project memory: a rule, a decision, a non-obvious answer, a user preference. One call — one compact fact; caps: 200 B topic, 4 KiB content; `replace_topic=true` rewrites the newest fact of that topic instead of appending. |
+| `project_memory_search` | Search the remembered facts. Filters: `query` (substring over topic, content, tags and related files), `tags` (any-of), `topic` (substring, an exact topic match ranks first). Results are relevance-sorted (newest first as a tie-break) and capped (25 facts, snippets up to 240 chars, `truncated` flag). |
+| `project_task_manage` | The project task notebook: one tool with the actions `create | get | list | update | delete`. A task has a title, status (`todo | in_progress | blocked | done`), priority (`low | medium | high`), description, `blockers`, `next_steps` and `related_files`. On update an omitted list means "keep", a single dash `-` clears it. |
 | `web_fetch` | HTTP GET/POST with size caps and optional headers/body. Confirmation is requested for POST requests, custom headers or loopback URLs. |
 | `run_command` | Shell command (`cmd.exe` on Windows, `/bin/sh` on POSIX) with a confirmation prompt, working-directory sandbox check, timeout (default 120 s, max 1 h) and per-stream output caps (default 100 KB). |
 
@@ -197,6 +205,10 @@ All path arguments accept an **absolute path or a path relative to the project (
   `permission_denied` (the model is told the sandbox path and usually self-corrects).
 - `run_command` **always** asks for confirmation; the command, its working directory and its
   output are shown in the console.
+- The project memory and task notebook also live **inside the project directory**
+  (`.psittacula/project_memory.json`); their changes persist between sessions — and are
+  deliberately **not** undoable via `/undo`: memory is meant to be corrected with the same
+  tools (`update`, `replace_topic`, `delete`), not silently rolled back.
 - Destructive file actions are undoable via `/undo` until the session ends (does not work for cmd/sh actions).
 
 ---
@@ -226,6 +238,7 @@ All path arguments accept an **absolute path or a path relative to the project (
 | 404 on chat requests | Wrong endpoint: set `chat_endpoint` explicitly (e.g. `/v1/chat/completions`). |
 | “API key rejected” | For remote gateways set the API key as the environment variable referenced by `api_key_env` in the model file (keys are not read from files); remove `api_key_env` for keyless local servers. Check the variable is set in this shell (`setx` only affects **future** shells). |
 | Tool error `permission_denied` | The path is outside the sandbox — point `/project` at the right directory or use relative paths. |
+| Memory tool reports a corrupted store | `.psittacula/project_memory.json` is not valid JSON (broken by an external edit): fix or remove the file manually; the next write recreates a valid store. |
 | Context full / degraded answers | `/compress` (summarizes older history) or `/clear`. |
 | Broken terminal after a crash (POSIX) | `stty sane`. Psittacula restores the console on normal exit and on SIGINT/TERM/HUP, but `kill -9` leaves the terminal in raw mode. |
 | Garbled non-ASCII tool output | Output is converted from the console code page to UTF-8 automatically; if a tool emits raw binary, prefer `read_file` with `binary=true`. |
@@ -240,7 +253,7 @@ Three C++17 static-library/executable modules, built by one CMake root project:
 |--------------------|------------|
 | `psittacula-tui/`  | The terminal application: screen/panels/input, keyboard decoding, chat commands, model & rules pickers. |
 | `psittacula-cli/`  | The engine: `AiClient`, libcurl HTTP/SSE client, dialogue body (RapidJSON), connectivity checker, working-dir/sandbox singleton, undo/redo manager. |
-| `psittacula-tools/`| The agent tool implementations (one class per tool, registered into a dispatcher). |
+| `psittacula-tools/`| The agent tool implementations (one class per tool, registered into a dispatcher) and the persistent project memory store (`ProjectMemoryDb`). |
 
 ```
 version.txt                 single source of the version (A_VERSION_MAJOR/MINOR/PATCH)
@@ -257,7 +270,10 @@ Build/<cfg>/lib             built static libraries
 psittacula-cli/include/   public engine headers (AiClient, Model, console_writer, utf8_util, ...)
 psittacula-cli/src/       AiClientImpl, SSE streaming (ChunkProcessor), DialogueBody, sandbox (WorkingDir)
 psittacula-tui/src/       App main loop, Screen/Panels, Keyboard, chat commands
-psittacula-tools/src/     one Tool class per agent tool
+psittacula-tools/include/ tool_base.h, tool_factory.h, project_memory_db.h
+psittacula-tools/src/     one Tool class per agent tool + the shared project-memory plumbing
+tests/                    zero-dependency engine unit tests (enable with -DPSITTACULA_BUILD_TESTS=ON).
+                          Per-test sandbox dirs land in tests/sandboxes/ (git-ignored)
 ```
 
 Key internal contracts:
@@ -267,6 +283,10 @@ Key internal contracts:
 - `AiClientImpl` runs on a worker thread; the UI thread only sets the cancel flag and renders.
   The confirmation dialog is the one deliberate cross-thread handshake (mutex + condition variable).
 - Tool responses are JSON strings; parse them with RapidJSON, never by string concatenation.
+- `ProjectMemoryDb` is load - mutate - save per operation: the JSON file
+  (`<project>/.psittacula/project_memory.json`) is the source of truth, writes are atomic-ish
+  (a `.tmp` file renamed over the old one), record ids (`fact_N` / `task_N`) are never reused
+  after deletions, and the first write in a fresh project creates the `.psittacula` directory.
 
 ---
 

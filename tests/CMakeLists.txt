@@ -18,6 +18,7 @@ set(TEST_SOURCES
     test_run_command_sandbox.cpp
     test_text_splitter.cpp
     test_model_env_key.cpp
+    test_project_memory_db.cpp
 )
 
 # Engine sources under test (psittacula-cli; http_client.cpp is excluded:
@@ -36,17 +37,35 @@ set(TUI_ENGINE_SOURCES
     ../psittacula-tui/src/text_splitter.cpp
 )
 
-# Tool sources under test: the run_command process plumbing for the POSIX
+# Tool sources under test: ProjectMemoryDb (lives in psittacula-tools, next
+# to its memory tools) and the run_command process plumbing for the POSIX
 # terminal-sandbox regression (tool_base.cpp is pulled in by
 # RunCommandTool::GetEscapedJSONString; neither source needs libcurl)
 set(TOOLS_ENGINE_SOURCES
     ../psittacula-tools/src/tool_base.cpp
+    ../psittacula-tools/src/project_memory_db.cpp
     ../psittacula-tools/src/tool_run_command.cpp
+    ../psittacula-tools/src/tool_project_memory_search.cpp
+    ../psittacula-tools/src/tool_project_memory_store.cpp
+    ../psittacula-tools/src/tool_project_task_manage.cpp
 )
 
 add_executable(tests-psittacula ${TEST_SOURCES} ${CLI_ENGINE_SOURCES} ${TUI_ENGINE_SOURCES} ${TOOLS_ENGINE_SOURCES})
 
 target_compile_features(tests-psittacula PRIVATE cxx_std_17)
+
+# The test_memory_db_* sandbox directories are anchored to tests/sandboxes in
+# the SOURCE tree via a compile-time define, so a test run never litters
+# whatever CWD the binary was launched from and the last run's stores stay
+# inspectable next to the test sources. The directory is git-ignored (see
+# .gitignore): it is runtime debris, not source.
+file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}" PS_TEST_SANDBOX_ROOT_DIR)
+# Escaped quotes: the macro value must reach the compiler AS a string literal
+# (unescaped quotes are consumed by the command line parser and the macro
+# would expand to raw tokens like C:/path -> a syntax error)
+target_compile_definitions(tests-psittacula PRIVATE
+    PS_TEST_SANDBOX_ROOT=\"${PS_TEST_SANDBOX_ROOT_DIR}/sandboxes\"
+)
 
 target_include_directories(tests-psittacula PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -55,7 +74,7 @@ target_include_directories(tests-psittacula PRIVATE
     ../psittacula-cli/src
     ../psittacula-cli/include
     ../psittacula-tools/src         # tool_run_command.h lives next to its sources
-    ../psittacula-tools/include
+    ../psittacula-tools/include     # project_memory_db.h lives next to the tools
     ../psittacula-tui/src          # TextSplitter header lives here
 )
 

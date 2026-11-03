@@ -64,6 +64,11 @@ RULES
    fix the request and retry instead of giving up or inventing the result.
 7. Answer concisely and technically. Summarize what you changed and why, and
    mention any limits you hit (truncated listings, output caps, timeouts).
+8. The project has a persistent memory notebook: project_memory_search,
+   project_memory_store and project_task_manage. Before asking the user for
+   context, search the memory; after an important decision or a non-obvious
+   solution, store one compact fact with a short topic and tags. Keep the
+   task notebook current while working on the project.
 
 END OF RULES)";
 }

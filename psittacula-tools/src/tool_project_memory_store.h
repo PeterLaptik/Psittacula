@@ -1,19 +1,33 @@
-#ifndef TOOL_PROJECT_MEMORY_STORE
-#define TOOL_PROJECT_MEMORY_STORE
+#ifndef TOOL_PROJECT_MEMORY_STORE_INCLUDED_H
+#define TOOL_PROJECT_MEMORY_STORE_INCLUDED_H
 
-#include "tool_base.h"
-#include "project_memory_db.h"
+#include "project_memory_tool_common.h"
 
-class ToolProjectMemoryStore : public ToolBase {
+#include <string>
+#include <vector>
+
+/// project_memory_store: writes one fact ("remember this ...") into the
+/// project memory. The fact is visible to project_memory_search afterwards.
+class ToolProjectMemoryStore : public ProjectMemoryToolBase {
     public:
-        ToolProjectMemoryStore(ProjectMemoryDb *db);
+        ToolProjectMemoryStore() = default;
+        ~ToolProjectMemoryStore() override = default;
 
-        std::string name() const override { return "tool_project_memory_store"; }
+        ToolBase *Clone() override { return new ToolProjectMemoryStore(); }
 
-        ToolResult execute(const std::string &args_json) override;
+        std::string Execute(std::vector<ToolParameter> &params_values) override;
 
-    private:
-        ProjectMemoryDb *db_;
+        std::string GetToolName() const override { return "project_memory_store"; }
+
+        std::string GetToolDescription() const override
+        {
+            return "Stores one fact into the project memory (persists between sessions, "
+                   "lives in <project>/.psittacula/project_memory.json). Use it for rules, "
+                   "decisions, non-obvious answers and user preferences worth remembering. "
+                   "One call - one compact fact; put searchable words into topic and tags.";
+        }
+
+        void GetParameters(std::vector<ToolParameter> &params_acc) override;
 };
 
-#endif // TOOL_PROJECT_MEMORY_STORE
+#endif // TOOL_PROJECT_MEMORY_STORE_INCLUDED_H
