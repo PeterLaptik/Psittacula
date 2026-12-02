@@ -20,7 +20,7 @@ class RunCommandTool : public ToolBase
         void Redo() override {}
 
         std::string GetToolName() const override { return "run_command"; }
-        std::string GetToolDescription() const override { return "Executes a shell command (cmd.exe on Windows, /bin/sh on POSIX) inside the project working directory and returns its exit code, stdout and stderr. Use for builds, tests, git and other command-line operations. Commands run with a timeout and are not otherwise restricted, except: on POSIX the child runs in an isolated session with a private pseudo-terminal (it can never reach the user's terminal, password prompters simply fail), and any interactive/keep_tty request is refused - the command must be non-interactive (pipe secrets via stdin_data)."; }
+        std::string GetToolDescription() const override { return "Executes a shell command"; }
 
         void GetParameters(std::vector<ToolParameter> &params_acc) override;
 

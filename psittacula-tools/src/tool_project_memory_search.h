@@ -23,11 +23,7 @@ class ToolProjectMemorySearch : public ProjectMemoryToolBase {
 
         std::string GetToolDescription() const override
         {
-            return "Searches the project memory: facts remembered in previous sessions "
-                   "(rules, decisions, answers, hints). Filters: query (substring over topic, "
-                   "content, tags and related files), tags (any-of match), topic (substring, "
-                   "an exact topic match ranks first). Results are capped and sorted by "
-                   "relevance, newest first as a tie-break.";
+            return "Searches the project memory: facts remembered in previous sessions.";
         }
 
         void GetParameters(std::vector<ToolParameter> &params_acc) override;

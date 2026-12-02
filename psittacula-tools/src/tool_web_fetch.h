@@ -19,7 +19,7 @@ class WebFetchTool : public ToolBase
         void Redo() override {}
 
         std::string GetToolName() const override { return "web_fetch"; }
-        std::string GetToolDescription() const override { return "Fetches a URL over HTTP(S) and returns the response body as text or base64-encoded binary. Supports custom headers, POST bodies, timeouts, and response size limits."; }
+        std::string GetToolDescription() const override { return "Fetches a URL over HTTP(S) and returns the response body"; }
 
         void GetParameters(std::vector<ToolParameter> &params_acc) override;
 

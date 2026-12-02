@@ -21,10 +21,7 @@ class ToolProjectMemoryStore : public ProjectMemoryToolBase {
 
         std::string GetToolDescription() const override
         {
-            return "Stores one fact into the project memory (persists between sessions, "
-                   "lives in <project>/.psittacula/project_memory.json). Use it for rules, "
-                   "decisions, non-obvious answers and user preferences worth remembering. "
-                   "One call - one compact fact; put searchable words into topic and tags.";
+            return "Stores one fact into the project memory.";
         }
 
         void GetParameters(std::vector<ToolParameter> &params_acc) override;

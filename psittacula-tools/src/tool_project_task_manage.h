@@ -23,11 +23,7 @@ class ToolProjectTaskManage : public ProjectMemoryToolBase {
 
         std::string GetToolDescription() const override
         {
-            return "Task notebook of the project, persists between sessions. Actions: create, "
-                   "get, list, update, delete. A task has title, status (todo | in_progress | "
-                   "blocked | done), priority (low | medium | high), description, blockers, "
-                   "next_steps and related_files. Keep the notebook current: add the plan, "
-                   "mark the progress, record blockers and next steps as work goes on.";
+            return "Task notebook of the project, persists between sessions.";
         }
 
         void GetParameters(std::vector<ToolParameter> &params_acc) override;

@@ -20,7 +20,7 @@ class FileContentModifyTool : public ToolFile
         void Redo() override;
 
         std::string GetToolName() const override { return "file_content_modify"; }
-        std::string GetToolDescription() const override { return "Surgically modifies a file by replacing a specific target string with new content. The target string must be unique in the file."; }
+        std::string GetToolDescription() const override { return "Surgically modifies a file by replacing a specific target string with new content."; }
 
         void GetParameters(std::vector<ToolParameter> &params_acc) override;
 
