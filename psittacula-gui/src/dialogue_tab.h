@@ -1,0 +1,134 @@
+#ifndef GUI_DIALOGUE_TAB_INCLUDED_H
+#define GUI_DIALOGUE_TAB_INCLUDED_H
+
+#include "console_writer.h"
+#include "ai_client.h"
+
+#include <wx/panel.h>
+#include <wx/string.h>
+
+#include <atomic>
+#include <memory>
+#include <string>
+#include <thread>
+
+class wxHtmlWindow;
+class wxTextCtrl;
+class wxButton;
+class wxStaticText;
+
+namespace gui {
+
+    /// One AI dialogue tab: owns an AiClient and acts as its
+    /// console::TextReceiver (see console_writer.h), rendering the streamed
+    /// conversation as Markdown -> HTML (see markdown_renderer.h) and
+    /// providing a multiline input box + Send/Stop buttons to drive it
+    /// interactively, similar in spirit to psittacula-tui's App.
+    ///
+    /// Model selection: the first model connection file found by
+    /// WorkingDir::GetModelsList() is loaded lazily, on the first message
+    /// sent from this tab (see the "Models" sidebar tab to manage
+    /// connection files). This keeps the first interactive version simple;
+    /// a model picker can be added later.
+    ///
+    /// Threading: AiClient::SendUserMessage() runs blocking network I/O and
+    /// streams output by calling into the console:: free functions (and
+    /// therefore into this TextReceiver) from a worker thread. Every
+    /// TextReceiver method marshals its actual work onto the GUI thread via
+    /// wxWindow::CallAfter(), so wx widgets are only ever touched from the
+    /// GUI thread; AskConfirm() blocks the calling (worker) thread on a
+    /// std::future until the GUI thread shows a dialog and the user answers.
+    ///
+    /// Caveat: console:: has a single process-wide active receiver
+    /// (console::set_up_console()), so only one DialogueTab's AiClient can
+    /// be streaming to the console at a time; a global flag enforces this
+    /// across all open dialogue tabs (see TrySend()).
+    class DialogueTab : public wxPanel, public console::TextReceiver
+    {
+        public:
+            DialogueTab(wxWindow *parent, const wxString &label);
+
+            ~DialogueTab() override;
+
+            DialogueTab(const DialogueTab&) = delete;
+            DialogueTab& operator=(const DialogueTab&) = delete;
+
+            // console::TextReceiver
+            void WriteLine(const std::string &message, console::TextOrigin origin = console::TextOrigin::normal) override;
+            void Write(const std::string &message, console::TextOrigin origin = console::TextOrigin::normal) override;
+            void RefreshStatus(const std::string &message) override;
+            void Clear() override;
+            void Flush() override;
+            void MoveSpinner() override;
+            bool AskConfirm(const std::string &message) override;
+
+        private:
+            void BuildUi(const wxString &label);
+
+            void OnSendClicked(wxCommandEvent &event);
+            void OnStopClicked(wxCommandEvent &event);
+            void OnInputKeyDown(wxKeyEvent &event);
+
+            // Picks up the first available model connection on first use
+            void EnsureClient();
+
+            void SendCurrentInput();
+            // Starts a query on a worker thread, if none is already running
+            // (in this tab, or - due to the single console:: receiver - in
+            // any other dialogue tab)
+            void TrySend(const std::string &message);
+            // Runs on the worker thread
+            void QueryWorker(std::string message);
+            // Runs on the GUI thread (via CallAfter), once the worker is done
+            void OnQueryFinished(const wxString &error_message);
+
+            // Releases the "a query is running" state: resets the console::
+            // receiver (if it is still this tab) and the global query lock.
+            // Idempotent: safe to call from both OnQueryFinished() and the
+            // destructor (early tab close while a query is in flight).
+            void ReleaseQueryLock();
+
+            // Appends text to the accumulated Markdown source, wrapping runs
+            // of non-plain origins (reasoning/tools/system/error) in a
+            // <span> with a dedicated CSS class (see markdown_renderer's
+            // stylesheet additions). Streamed text arrives in many small
+            // chunks sharing the same origin (e.g. one reasoning token at a
+            // time) - the <span> is only opened/closed when the origin
+            // actually changes, so consecutive same-origin chunks are
+            // concatenated into one continuous run instead of each chunk
+            // becoming its own Markdown block (which rendered as a new
+            // line per chunk).
+            void AppendOrigin(const std::string &text, console::TextOrigin origin);
+
+            // Closes the currently open <span> (if any) opened by
+            // AppendOrigin(); safe to call when nothing is open.
+            void CloseOpenSpan();
+
+            // Re-renders the whole history view from the accumulated
+            // Markdown source and scrolls to the bottom
+            void RenderHistory();
+
+            void SetInputEnabled(bool enabled);
+
+            wxHtmlWindow *m_history = nullptr;
+            wxTextCtrl *m_input = nullptr;
+            wxButton *m_send_button = nullptr;
+            wxButton *m_stop_button = nullptr;
+            wxStaticText *m_status_label = nullptr;
+
+            std::unique_ptr<AiClient> m_client;
+
+            wxString m_markdown_source;
+            console::TextOrigin m_current_origin = console::TextOrigin::normal;
+            // True while a <span class="origin-..."> opened by AppendOrigin()
+            // is still unclosed (i.e. the next chunk may still belong to the
+            // same streamed run); see AppendOrigin()/CloseOpenSpan().
+            bool m_span_open = false;
+
+            std::thread m_query_thread;
+            std::atomic<bool> m_query_running{false};
+    };
+
+} // namespace gui
+
+#endif // GUI_DIALOGUE_TAB_INCLUDED_H

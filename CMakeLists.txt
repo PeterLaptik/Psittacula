@@ -48,16 +48,27 @@ find_package(Threads REQUIRED)
 set(PSITTACULA_TUI psittacula-tui)
 set(PSITTACULA_CLI psittacula-cli)
 set(PSITTACULA_TOOLS psittacula-tools)
+set(PSITTACULA_GUI psittacula-gui)
 
 # Output file names
 set(PSITTACULA_TUI_NAME psittacula-${A_VERSION})
 set(PSITTACULA_CLI_NAME psittacula-cli-${A_VERSION})
 set(PSITTACULA_TOOLS_NAME psittacula-tools-${A_VERSION})
+set(PSITTACULA_GUI_NAME psittacula-gui-${A_VERSION})
+
+# psittacula-gui (GUI client, wxWidgets) can be turned off with -DNO_GUI=ON
+option(NO_GUI "Disable building the GUI client (psittacula-gui / wxWidgets)" OFF)
 
 # Sub projects
 add_subdirectory(${PSITTACULA_TUI})
 add_subdirectory(${PSITTACULA_CLI})
 add_subdirectory(${PSITTACULA_TOOLS})
+
+if(NOT NO_GUI)
+    add_subdirectory(${PSITTACULA_GUI})
+else()
+    message(STATUS "NO_GUI is ON: skipping ${PSITTACULA_GUI} sub-module")
+endif()
 
 # Engine unit tests (optional: add with -DPSITTACULA_BUILD_TESTS=ON)
 option(PSITTACULA_BUILD_TESTS "Build the engine unit tests" OFF)

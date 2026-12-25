@@ -1,0 +1,414 @@
+#include "dialogue_tab.h"
+#include "markdown_renderer.h"
+
+#include "working_dir.h"
+#include "model.h"
+
+#include <wx/html/htmlwin.h>
+#include <wx/textctrl.h>
+#include <wx/button.h>
+#include <wx/sizer.h>
+#include <wx/stattext.h>
+#include <wx/msgdlg.h>
+
+#include <future>
+#include <mutex>
+
+namespace gui {
+
+namespace {
+
+    // Only one AiClient can stream to the process-wide console:: receiver
+    // at a time (see console_writer.h / set_up_console()); this guards
+    // that across every open DialogueTab.
+    std::atomic<bool> g_any_query_running{false};
+
+    // Escapes Markdown-significant text coming from the agent/tools so it
+    // renders as plain text rather than being (mis)interpreted as Markdown
+    // syntax. Code fences/backticks already used by the model's own
+    // Markdown are left as-is: this is only applied to origins that are
+    // not meant to carry Markdown (status/system lines), kept intentionally
+    // minimal - most agent output is itself well-formed Markdown.
+    wxString EscapeForMarkdown(const wxString &text)
+    {
+        wxString out = text;
+        out.Replace("&", "&amp;");
+        out.Replace("<", "&lt;");
+        out.Replace(">", "&gt;");
+        return out;
+    }
+
+} // namespace
+
+DialogueTab::DialogueTab(wxWindow *parent, const wxString &label)
+    : wxPanel(parent, wxID_ANY)
+{
+    BuildUi(label);
+}
+
+DialogueTab::~DialogueTab()
+{
+    if (m_client)
+        m_client->CancelRequest();
+
+    if (m_query_thread.joinable())
+    {
+        if (m_client)
+            m_client->CancelRequest();
+        m_query_thread.join();
+    }
+
+    ReleaseQueryLock();
+}
+
+void DialogueTab::BuildUi(const wxString &label)
+{
+    wxBoxSizer *sizer = new wxBoxSizer(wxVERTICAL);
+
+    // History view: renders the accumulated dialogue as Markdown -> HTML
+    // (see markdown_renderer.h)
+    m_history = new wxHtmlWindow(
+        this, wxID_ANY,
+        wxDefaultPosition, wxDefaultSize,
+        wxHW_SCROLLBAR_AUTO
+    );
+
+    m_markdown_source = wxString::Format(
+        "_[%s] New dialogue. Type a message below and press Enter or Send._\n", label
+    );
+    RenderHistory();
+
+    // Status line: context usage / token stats (RefreshStatus), shown
+    // above the input box
+    m_status_label = new wxStaticText(this, wxID_ANY, wxEmptyString);
+
+    m_input = new wxTextCtrl(
+        this, wxID_ANY, wxEmptyString,
+        wxDefaultPosition, wxSize(-1, 64),
+        wxTE_MULTILINE | wxTE_PROCESS_ENTER | wxTE_PROCESS_TAB
+    );
+    m_input->SetHint("Type a message... (Ctrl+Enter to send)");
+
+    m_send_button = new wxButton(this, wxID_ANY, "Send");
+    m_stop_button = new wxButton(this, wxID_ANY, "Stop");
+    m_stop_button->Enable(false);
+
+    wxBoxSizer *buttons_sizer = new wxBoxSizer(wxVERTICAL);
+    buttons_sizer->Add(m_send_button, 0, wxEXPAND | wxBOTTOM, 4);
+    buttons_sizer->Add(m_stop_button, 0, wxEXPAND);
+
+    wxBoxSizer *input_sizer = new wxBoxSizer(wxHORIZONTAL);
+    input_sizer->Add(m_input, 1, wxEXPAND | wxRIGHT, 4);
+    input_sizer->Add(buttons_sizer, 0, wxEXPAND);
+
+    sizer->Add(m_history, 1, wxEXPAND | wxALL, 4);
+    sizer->Add(m_status_label, 0, wxEXPAND | wxLEFT | wxRIGHT, 4);
+    sizer->Add(input_sizer, 0, wxEXPAND | wxALL, 4);
+
+    SetSizer(sizer);
+
+    m_send_button->Bind(wxEVT_BUTTON, &DialogueTab::OnSendClicked, this);
+    m_stop_button->Bind(wxEVT_BUTTON, &DialogueTab::OnStopClicked, this);
+    m_input->Bind(wxEVT_KEY_DOWN, &DialogueTab::OnInputKeyDown, this);
+}
+
+void DialogueTab::EnsureClient()
+{
+    if (m_client)
+        return;
+
+    WorkingDir &working_dir = WorkingDir::GetInstance();
+    working_dir.UpdateModels();
+    const std::vector<std::string> &models = working_dir.GetModelsList();
+
+    if (models.empty())
+    {
+        AppendOrigin(
+            "No model connections found. Use the \"Models\" sidebar tab / "
+            "create a *.txt connection file in the models directory, "
+            "then open a new dialogue tab.\n",
+            console::TextOrigin::error
+        );
+        CloseOpenSpan();
+        RenderHistory();
+        return;
+    }
+
+    Model model = Model::FromFile(models.front());
+    m_client = model.GetClient();
+    m_client->SetLog(true);
+
+    AppendOrigin(
+        wxString::Format("Connected model: **%s** (`%s`)\n", model.GetName(), model.GetHost()).ToStdString(),
+        console::TextOrigin::system
+    );
+    CloseOpenSpan();
+    RenderHistory();
+}
+
+void DialogueTab::OnSendClicked(wxCommandEvent &)
+{
+    SendCurrentInput();
+}
+
+void DialogueTab::OnStopClicked(wxCommandEvent &)
+{
+    if (m_client)
+        m_client->CancelRequest();
+}
+
+void DialogueTab::OnInputKeyDown(wxKeyEvent &event)
+{
+    if (event.GetKeyCode() == WXK_RETURN && event.GetModifiers() == wxMOD_CONTROL)
+        SendCurrentInput();
+    else
+        event.Skip();
+}
+
+void DialogueTab::SendCurrentInput()
+{
+    wxString text = m_input->GetValue();
+    text.Trim(true);
+    text.Trim(false);
+    if (text.IsEmpty())
+        return;
+
+    if (m_query_running.load() || g_any_query_running.load())
+    {
+        wxMessageBox(
+            "A query is already running (in this tab or another dialogue tab). "
+            "Press Stop or wait for it to finish before sending a new message.",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    EnsureClient();
+    if (!m_client)
+        return;
+
+    AppendOrigin(EscapeForMarkdown(text).ToStdString(), console::TextOrigin::normal);
+    CloseOpenSpan();
+    // Visual separation so the user's message stands out from the
+    // model's reply that follows
+    m_markdown_source << "\n\n---\n";
+    RenderHistory();
+
+    m_input->Clear();
+
+    TrySend(text.ToStdString());
+}
+
+void DialogueTab::TrySend(const std::string &message)
+{
+    g_any_query_running.store(true);
+    m_query_running.store(true);
+
+    console::set_up_console(this);
+    SetInputEnabled(false);
+
+    m_query_thread = std::thread(&DialogueTab::QueryWorker, this, message);
+}
+
+void DialogueTab::QueryWorker(std::string message)
+{
+    wxString error_message;
+    try
+    {
+        m_client->SendUserMessage(message);
+    }
+    catch (const std::exception &e)
+    {
+        error_message = wxString::Format("Error: %s", e.what());
+    }
+    catch (...)
+    {
+        error_message = "Error: unknown failure";
+    }
+
+    CallAfter(&DialogueTab::OnQueryFinished, error_message);
+}
+
+void DialogueTab::OnQueryFinished(const wxString &error_message)
+{
+    if (m_query_thread.joinable())
+        m_query_thread.join();
+
+    if (!error_message.IsEmpty())
+        AppendOrigin(error_message.ToStdString(), console::TextOrigin::error);
+
+    // End of turn: close any dangling <span> left open by the last
+    // streamed chunk (e.g. a query cancelled mid-reasoning) so the
+    // Markdown source stays well-formed for the next turn.
+    CloseOpenSpan();
+    m_markdown_source << "\n";
+    RenderHistory();
+
+    ReleaseQueryLock();
+    SetInputEnabled(true);
+    m_input->SetFocus();
+}
+
+void DialogueTab::ReleaseQueryLock()
+{
+    if (!m_query_running.exchange(false))
+        return;
+
+    g_any_query_running.store(false);
+
+    // Only clear the global receiver if it is still us: another tab may
+    // have already taken over (should not normally happen since only one
+    // query can run at a time, but this keeps it defensive)
+    if (console::get_current_receiver() == this)
+        console::set_up_console(nullptr);
+}
+
+void DialogueTab::SetInputEnabled(bool enabled)
+{
+    m_send_button->Enable(enabled);
+    m_stop_button->Enable(!enabled);
+    m_input->Enable(enabled);
+}
+
+// ---------------------------------------------------------------------
+// console::TextReceiver
+// ---------------------------------------------------------------------
+
+void DialogueTab::WriteLine(const std::string &message, console::TextOrigin origin)
+{
+    CallAfter([this, message, origin]() {
+        AppendOrigin(message + "\n", origin);
+        // WriteLine() is always a complete, discrete line (unlike Write(),
+        // which streams many small same-origin chunks that should stay
+        // concatenated) - close its <span> right away so it never merges
+        // with an unrelated chunk that happens to share the same origin.
+        CloseOpenSpan();
+        RenderHistory();
+    });
+}
+
+void DialogueTab::Write(const std::string &message, console::TextOrigin origin)
+{
+    CallAfter([this, message, origin]() {
+        AppendOrigin(message, origin);
+        RenderHistory();
+    });
+}
+
+void DialogueTab::RefreshStatus(const std::string &message)
+{
+    CallAfter([this, message]() {
+        m_status_label->SetLabel(wxString::FromUTF8(message));
+    });
+}
+
+void DialogueTab::Clear()
+{
+    CallAfter([this]() {
+        m_markdown_source.Clear();
+        m_span_open = false;
+        m_current_origin = console::TextOrigin::normal;
+        RenderHistory();
+    });
+}
+
+void DialogueTab::Flush()
+{
+    // Nothing to do: wxHtmlWindow::SetPage() is already a full (re)render.
+}
+
+void DialogueTab::MoveSpinner()
+{
+    // No spinner widget in the GUI (unlike the TUI); the "Stop" button /
+    // status line take over that role. Nothing to do.
+}
+
+bool DialogueTab::AskConfirm(const std::string &message)
+{
+    // Called from the worker thread (AiClientImpl -> tool execution).
+    // The dialog itself must be shown on the GUI thread; block the worker
+    // thread on a promise/future until the user answers.
+    auto promise = std::make_shared<std::promise<bool>>();
+    std::future<bool> future = promise->get_future();
+
+    wxString wx_message = wxString::FromUTF8(message);
+
+    CallAfter([this, wx_message, promise]() {
+        int result = wxMessageBox(
+            wx_message, "Confirm action",
+            wxYES_NO | wxICON_QUESTION, this
+        );
+        promise->set_value(result == wxYES);
+    });
+
+    return future.get();
+}
+
+void DialogueTab::AppendOrigin(const std::string &text, console::TextOrigin origin)
+{
+    if (text.empty())
+        return;
+
+    wxString wx_text = wxString::FromUTF8(text.c_str(), text.size());
+
+    // Non-"normal"/"machine" origins (reasoning, tools, system, error) are
+    // wrapped in a <span> with a dedicated CSS class so they are visually
+    // distinct from the main dialogue text; see markdown_renderer's style.
+    const char *css_class = nullptr;
+    switch (origin)
+    {
+        case console::TextOrigin::reasoning: css_class = "origin-reasoning"; break;
+        case console::TextOrigin::tools:     css_class = "origin-tools"; break;
+        case console::TextOrigin::error:     css_class = "origin-error"; break;
+        case console::TextOrigin::system:    css_class = "origin-system"; break;
+        default: break;
+    }
+
+    // Streamed text (reasoning/machine content) arrives as many small
+    // chunks sharing the same origin. Only close a previously open <span>
+    // when the origin actually changes, so consecutive same-origin chunks
+    // are concatenated into one continuous run - each chunk becoming its
+    // own Markdown block (and therefore its own line) is exactly the bug
+    // being fixed here.
+    if (origin != m_current_origin)
+        CloseOpenSpan();
+
+    if (css_class)
+    {
+        if (!m_span_open)
+        {
+            m_markdown_source << "\n<span class=\"" << css_class << "\">";
+            m_span_open = true;
+        }
+        m_markdown_source << EscapeForMarkdown(wx_text);
+    }
+    else
+    {
+        CloseOpenSpan();
+        m_markdown_source << wx_text;
+    }
+
+    m_current_origin = origin;
+}
+
+void DialogueTab::CloseOpenSpan()
+{
+    if (!m_span_open)
+        return;
+
+    m_markdown_source << "</span>\n";
+    m_span_open = false;
+}
+
+void DialogueTab::RenderHistory()
+{
+    m_history->SetPage(RenderMarkdownToHtml(m_markdown_source));
+
+    // Scroll to the bottom so newly streamed text stays visible
+    int x = 0;
+    int y = 0;
+    m_history->GetVirtualSize(&x, &y);
+    m_history->Scroll(0, y);
+}
+
+} // namespace gui

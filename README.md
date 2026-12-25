@@ -55,11 +55,13 @@ Requirements:
 - CMake **≥ 3.25**
 - C++17 compiler (MSVC 2022, MinGW-w64, GCC, Clang)
 - Dependencies: **libcurl**, **zlib**, **RapidJSON** + threads
+- Optional (GUI client, `psittacula-gui`): **wxWidgets** (components: `core`, `base`, `aui`, `html`)
+  and **md4c** (Markdown -> HTML rendering for the dialogue tabs)
 
 With [vcpkg](https://vcpkg.io) as an example:
 
 ```sh
-vcpkg install curl zlib rapidjson
+vcpkg install curl zlib rapidjson wxwidgets md4c
 ```
 
 Configure and build (out-of-source build is recommended):
@@ -72,6 +74,38 @@ cmake --build Build/devel --config Release
 Resulting binary: `Build/Release/bin/psittacula-X.X.X` (name carries the version from `version.txt`).
 On Windows the runtime needs `libcurl.dll` / `zlib1.dll` next to the executable or in `PATH`
 (`-d` variants for the Debug).
+
+### GUI client (`psittacula-gui`)
+
+An experimental wxWidgets-based GUI front-end is built alongside the console app by default.
+It requires wxWidgets to be available to `find_package(wxWidgets CONFIG REQUIRED)` (e.g. via vcpkg,
+as above). To **skip** building it (no wxWidgets dependency needed), configure with:
+
+```sh
+cmake -S . -B Build/devel -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake -DNO_GUI=ON
+```
+
+Resulting binary (when enabled): `Build/Release/bin/psittacula-gui-X.X.X`.
+
+The GUI links against `psittacula-cli` (the same engine library used by the console app) and,
+on start, sets the project (sandbox) directory to the **current working directory** the GUI was
+launched from — so the left-hand file hierarchy shows that folder's contents right away. Launch
+the GUI from the project folder you want to browse (e.g. `cd my-project && psittacula-gui-X.X.X`),
+or switch to another folder from inside the GUI.
+
+The left-hand sidebar has three tabs, each a directory tree (`gui::ProjectTreeCtrl`) rooted
+**strictly** at its own Psittacula directory — the tree's root node *is* that folder itself,
+with no parent/drive/"This PC" item above it, so outer directories are neither shown nor
+reachable by navigating the tree:
+
+| Tab | Root directory |
+|-----|-----------------|
+| **Project**  | The project (sandbox) directory — files the agent's tools may read/create/modify. |
+| **Models**   | `workdir/models` — model connection files (`*.txt`). |
+| **Settings** | `workdir/settings` — agent rules / system prompts (`*.txt`). |
+
+Each dialogue tab (right pane, `gui::DialogueTab`) is a fully interactive AI chat, backed by its
+own `AiClient` (the same engine used by the console app)
 
 ---
 
@@ -247,11 +281,12 @@ All path arguments accept an **absolute path or a path relative to the project (
 
 ## Architecture
 
-Three C++17 static-library/executable modules, built by one CMake root project:
+Four C++17 static-library/executable modules, built by one CMake root project:
 
 | Directory          | What it is |
 |--------------------|------------|
 | `psittacula-tui/`  | The terminal application: screen/panels/input, keyboard decoding, chat commands, model & rules pickers. |
+| `psittacula-gui/`  | The wxWidgets GUI client: a wxAUI-managed main window (left: a Project/Models/Settings tabbed sidebar, each a directory tree rooted strictly at its own folder, no outer dirs visible; right: a tab widget of interactive AI dialogues — each `gui::DialogueTab` owns an `AiClient` and implements `console::TextReceiver`, rendering Markdown history via `md4c` + `wxHtmlWindow`, with a multiline input, Send/Stop buttons and a live status line). Can be disabled with `-DNO_GUI=ON`. |
 | `psittacula-cli/`  | The engine: `AiClient`, libcurl HTTP/SSE client, dialogue body (RapidJSON), connectivity checker, working-dir/sandbox singleton, undo/redo manager. |
 | `psittacula-tools/`| The agent tool implementations (one class per tool, registered into a dispatcher) and the persistent project memory store (`ProjectMemoryDb`). |
 
@@ -270,6 +305,7 @@ Build/<cfg>/lib             built static libraries
 psittacula-cli/include/   public engine headers (AiClient, Model, console_writer, utf8_util, ...)
 psittacula-cli/src/       AiClientImpl, SSE streaming (ChunkProcessor), DialogueBody, sandbox (WorkingDir)
 psittacula-tui/src/       App main loop, Screen/Panels, Keyboard, chat commands
+psittacula-gui/src/       wxWidgets GUI client
 psittacula-tools/include/ tool_base.h, tool_factory.h, project_memory_db.h
 psittacula-tools/src/     one Tool class per agent tool + the shared project-memory plumbing
 tests/                    zero-dependency engine unit tests (enable with -DPSITTACULA_BUILD_TESTS=ON).
