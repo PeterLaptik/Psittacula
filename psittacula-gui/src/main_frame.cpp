@@ -4,6 +4,8 @@
 
 #include <wx/menu.h>
 #include <wx/msgdlg.h>
+#include <wx/filedlg.h>
+#include <wx/artprov.h>
 
 namespace gui {
 
@@ -13,7 +15,13 @@ wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_MENU(wxID_ABOUT, MainFrame::OnAbout)
     EVT_MENU(ID_NewDialogue, MainFrame::OnNewDialogue)
     EVT_MENU(ID_SetModel, MainFrame::OnSetModel)
+    EVT_TOOL(ID_NewDialogue, MainFrame::OnNewDialogue)
+    EVT_TOOL(ID_OpenDialogue, MainFrame::OnOpenDialogue)
+    EVT_TOOL(ID_SaveDialogue, MainFrame::OnSaveDialogue)
+    EVT_TOOL(ID_ExportDialogue, MainFrame::OnExportDialogue)
+    EVT_TOOL(ID_ToggleReasoning, MainFrame::OnToggleReasoning)
     EVT_TREE_SEL_CHANGED(wxID_ANY, MainFrame::OnTreeSelectionChanged)
+    EVT_AUINOTEBOOK_PAGE_CHANGED(wxID_ANY, MainFrame::OnDialogueTabChanged)
 wxEND_EVENT_TABLE()
 
 MainFrame::MainFrame(const wxString &title)
@@ -22,6 +30,7 @@ MainFrame::MainFrame(const wxString &title)
     m_aui_manager.SetManagedWindow(this);
 
     CreateMenuBar();
+    CreateToolBar();
     CreateLayout();
 
     m_aui_manager.Update();
@@ -50,6 +59,60 @@ void MainFrame::CreateMenuBar()
     menu_bar->Append(menu_help, "&Help");
 
     SetMenuBar(menu_bar);
+}
+
+void MainFrame::CreateToolBar()
+{
+    // A wxAuiToolBar (rather than wxFrame's built-in wxToolBar) so it can be
+    // managed as just another wxAuiManager pane alongside the sidebar /
+    // dialogue notebook panes.
+    m_tool_bar = new wxAuiToolBar(
+        this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+        wxAUI_TB_DEFAULT_STYLE | wxAUI_TB_HORZ_TEXT
+    );
+
+    m_tool_bar->AddTool(
+        ID_NewDialogue, "New",
+        wxArtProvider::GetBitmap(wxART_NEW, wxART_TOOLBAR),
+        "New dialogue tab"
+    );
+    m_tool_bar->AddTool(
+        ID_OpenDialogue, "Open",
+        wxArtProvider::GetBitmap(wxART_FILE_OPEN, wxART_TOOLBAR),
+        "Open a saved dialogue into the active tab"
+    );
+    m_tool_bar->AddTool(
+        ID_SaveDialogue, "Save",
+        wxArtProvider::GetBitmap(wxART_FILE_SAVE, wxART_TOOLBAR),
+        "Save the active tab's dialogue"
+    );
+    m_tool_bar->AddTool(
+        ID_ExportDialogue, "Export",
+        wxArtProvider::GetBitmap(wxART_FILE_SAVE_AS, wxART_TOOLBAR),
+        "Export the active tab's dialogue as Markdown"
+    );
+
+    m_tool_bar->AddSeparator();
+
+    m_tool_bar->AddTool(
+        ID_ToggleReasoning, "Show reasoning",
+        wxArtProvider::GetBitmap(wxART_TIP, wxART_TOOLBAR),
+        "Show / hide reasoning text in the active tab",
+        wxITEM_CHECK
+    );
+    m_tool_bar->ToggleTool(ID_ToggleReasoning, true);
+
+    m_tool_bar->Realize();
+
+    wxAuiPaneInfo pane_tool_bar;
+    pane_tool_bar.Name("tool_bar")
+        .Caption("Toolbar")
+        .ToolbarPane()
+        .Top()
+        .CloseButton(false)
+        .Gripper(false);
+
+    m_aui_manager.AddPane(m_tool_bar, pane_tool_bar);
 }
 
 void MainFrame::CreateLayout()
@@ -191,8 +254,8 @@ void MainFrame::OnSetModel(wxCommandEvent &)
     if (m_context_menu_model_path.IsEmpty())
         return;
 
-    int selection = m_dialogue_notebook->GetSelection();
-    if (selection == wxNOT_FOUND)
+    DialogueTab *tab = GetActiveDialogueTab();
+    if (!tab)
     {
         wxMessageBox(
             "No active dialogue tab. Open a dialogue tab first (Ctrl+T).",
@@ -201,11 +264,112 @@ void MainFrame::OnSetModel(wxCommandEvent &)
         return;
     }
 
-    auto *tab = dynamic_cast<DialogueTab *>(m_dialogue_notebook->GetPage(selection));
+    tab->SetModelFile(m_context_menu_model_path);
+}
+
+DialogueTab* MainFrame::GetActiveDialogueTab() const
+{
+    if (!m_dialogue_notebook)
+        return nullptr;
+
+    int selection = m_dialogue_notebook->GetSelection();
+    if (selection == wxNOT_FOUND)
+        return nullptr;
+
+    return dynamic_cast<DialogueTab *>(m_dialogue_notebook->GetPage(selection));
+}
+
+void MainFrame::OnOpenDialogue(wxCommandEvent &)
+{
+    DialogueTab *tab = GetActiveDialogueTab();
+    if (!tab)
+    {
+        wxMessageBox(
+            "No active dialogue tab. Open a dialogue tab first (Ctrl+T).",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    wxString logs_dir = wxString::FromUTF8(WorkingDir::GetInstance().GetLogsDir());
+    wxFileDialog dialog(
+        this, "Open dialogue", logs_dir, wxEmptyString,
+        "Dialogue files (*.txt)|*.txt|All files (*.*)|*.*",
+        wxFD_OPEN | wxFD_FILE_MUST_EXIST
+    );
+
+    if (dialog.ShowModal() != wxID_OK)
+        return;
+
+    tab->OpenDialogueFile(dialog.GetPath());
+}
+
+void MainFrame::OnSaveDialogue(wxCommandEvent &)
+{
+    DialogueTab *tab = GetActiveDialogueTab();
+    if (!tab)
+    {
+        wxMessageBox(
+            "No active dialogue tab. Open a dialogue tab first (Ctrl+T).",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    wxString logs_dir = wxString::FromUTF8(WorkingDir::GetInstance().GetLogsDir());
+    wxFileDialog dialog(
+        this, "Save dialogue", logs_dir, "dialogue.txt",
+        "Dialogue files (*.txt)|*.txt|All files (*.*)|*.*",
+        wxFD_SAVE | wxFD_OVERWRITE_PROMPT
+    );
+
+    if (dialog.ShowModal() != wxID_OK)
+        return;
+
+    tab->SaveDialogueFile(dialog.GetPath());
+}
+
+void MainFrame::OnExportDialogue(wxCommandEvent &)
+{
+    DialogueTab *tab = GetActiveDialogueTab();
+    if (!tab)
+    {
+        wxMessageBox(
+            "No active dialogue tab. Open a dialogue tab first (Ctrl+T).",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    wxString logs_dir = wxString::FromUTF8(WorkingDir::GetInstance().GetLogsDir());
+    wxFileDialog dialog(
+        this, "Export dialogue", logs_dir, "dialogue.md",
+        "Markdown files (*.md)|*.md|All files (*.*)|*.*",
+        wxFD_SAVE | wxFD_OVERWRITE_PROMPT
+    );
+
+    if (dialog.ShowModal() != wxID_OK)
+        return;
+
+    tab->ExportDialogueFile(dialog.GetPath());
+}
+
+void MainFrame::OnToggleReasoning(wxCommandEvent &event)
+{
+    DialogueTab *tab = GetActiveDialogueTab();
     if (!tab)
         return;
 
-    tab->SetModelFile(m_context_menu_model_path);
+    tab->SetReasoningVisible(event.IsChecked());
+}
+
+void MainFrame::OnDialogueTabChanged(wxAuiNotebookEvent &event)
+{
+    event.Skip();
+
+    DialogueTab *tab = GetActiveDialogueTab();
+    if (tab && m_tool_bar)
+        m_tool_bar->ToggleTool(ID_ToggleReasoning, tab->IsReasoningVisible());
 }
 
 } // namespace gui

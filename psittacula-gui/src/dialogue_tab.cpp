@@ -10,7 +10,9 @@
 #include <wx/sizer.h>
 #include <wx/stattext.h>
 #include <wx/msgdlg.h>
+#include <wx/thread.h>
 
+#include <fstream>
 #include <future>
 #include <mutex>
 
@@ -187,6 +189,118 @@ void DialogueTab::SetModelFile(const wxString &model_file_path)
     ConnectModel(model_file_path);
 }
 
+void DialogueTab::OpenDialogueFile(const wxString &file_path)
+{
+    if (m_query_running.load())
+    {
+        wxMessageBox(
+            "A query is currently running in this tab; stop it before opening a dialogue.",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    EnsureClient();
+    if (!m_client)
+        return;
+
+    std::ifstream in(file_path.ToStdString(), std::ios::in | std::ios::binary);
+    if (!in)
+    {
+        wxMessageBox(
+            wxString::Format("Failed to open file for reading:\n%s", file_path),
+            "Psittacula", wxOK | wxICON_ERROR, this
+        );
+        return;
+    }
+
+    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+
+    // Mirrors psittacula-tui's "restore" command: reset the view/log
+    // position, then let AiClient re-parse the JSON body. Console output
+    // produced while parsing (one line per restored message, plus any
+    // parse errors) arrives through WriteLine()/Write() as usual.
+    Clear();
+    console::set_up_console(this);
+    m_client->RestoreDialogueFrom(content);
+    if (console::get_current_receiver() == this)
+        console::set_up_console(nullptr);
+
+    AppendOrigin(
+        wxString::Format("Dialogue restored from: %s\n", file_path).ToStdString(),
+        console::TextOrigin::system
+    );
+    CloseOpenSpan();
+    RenderHistory();
+}
+
+void DialogueTab::SaveDialogueFile(const wxString &file_path)
+{
+    if (!m_client)
+    {
+        wxMessageBox(
+            "No active model connection in this tab yet; send a message first.",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    std::string body = m_client->GetDialogueBody();
+
+    std::ofstream out(file_path.ToStdString(), std::ios::out | std::ios::trunc | std::ios::binary);
+    if (!out)
+    {
+        wxMessageBox(
+            wxString::Format("Failed to open file for writing:\n%s", file_path),
+            "Psittacula", wxOK | wxICON_ERROR, this
+        );
+        return;
+    }
+
+    out << body;
+    out.close();
+
+    AppendOrigin(
+        wxString::Format("Dialogue saved to: %s\n", file_path).ToStdString(),
+        console::TextOrigin::system
+    );
+    CloseOpenSpan();
+    RenderHistory();
+}
+
+void DialogueTab::ExportDialogueFile(const wxString &file_path)
+{
+    std::ofstream out(file_path.ToStdString(), std::ios::out | std::ios::trunc | std::ios::binary);
+    if (!out)
+    {
+        wxMessageBox(
+            wxString::Format("Failed to open file for writing:\n%s", file_path),
+            "Psittacula", wxOK | wxICON_ERROR, this
+        );
+        return;
+    }
+
+    out << m_markdown_source.ToUTF8();
+    out.close();
+
+    AppendOrigin(
+        wxString::Format("Dialogue exported to: %s\n", file_path).ToStdString(),
+        console::TextOrigin::system
+    );
+    CloseOpenSpan();
+    RenderHistory();
+}
+
+void DialogueTab::SetReasoningVisible(bool visible)
+{
+    if (m_show_reasoning == visible)
+        return;
+
+    m_show_reasoning = visible;
+    RenderHistory();
+}
+
 void DialogueTab::OnSendClicked(wxCommandEvent &)
 {
     SendCurrentInput();
@@ -214,6 +328,7 @@ void DialogueTab::SendCurrentInput()
     if (text.IsEmpty())
         return;
 
+    m_markdown_source << "\n\n---\n";
     if (m_query_running.load() || g_any_query_running.load())
     {
         wxMessageBox(
@@ -317,7 +432,14 @@ void DialogueTab::SetInputEnabled(bool enabled)
 
 void DialogueTab::WriteLine(const std::string &message, console::TextOrigin origin)
 {
-    CallAfter([this, message, origin]() {
+    // Most callers are the worker thread (AiClient::SendUserMessage()'s
+    // streaming loop), which must marshal onto the GUI thread via
+    // CallAfter(); but OpenDialogueFile() calls into RestoreDialogueFrom()
+    // (and therefore into this TextReceiver) directly from the GUI thread,
+    // where CallAfter()-deferring would reorder it after the caller's own
+    // immediately-following AppendOrigin()/RenderHistory() calls. Run
+    // inline when already on the GUI thread, defer otherwise.
+    auto action = [this, message, origin]() {
         AppendOrigin(message + "\n", origin);
         // WriteLine() is always a complete, discrete line (unlike Write(),
         // which streams many small same-origin chunks that should stay
@@ -325,32 +447,52 @@ void DialogueTab::WriteLine(const std::string &message, console::TextOrigin orig
         // with an unrelated chunk that happens to share the same origin.
         CloseOpenSpan();
         RenderHistory();
-    });
+    };
+
+    if (wxThread::IsMain())
+        action();
+    else
+        CallAfter(action);
 }
 
 void DialogueTab::Write(const std::string &message, console::TextOrigin origin)
 {
-    CallAfter([this, message, origin]() {
+    auto action = [this, message, origin]() {
         AppendOrigin(message, origin);
         RenderHistory();
-    });
+    };
+
+    if (wxThread::IsMain())
+        action();
+    else
+        CallAfter(action);
 }
 
 void DialogueTab::RefreshStatus(const std::string &message)
 {
-    CallAfter([this, message]() {
+    auto action = [this, message]() {
         m_status_label->SetLabel(wxString::FromUTF8(message));
-    });
+    };
+
+    if (wxThread::IsMain())
+        action();
+    else
+        CallAfter(action);
 }
 
 void DialogueTab::Clear()
 {
-    CallAfter([this]() {
+    auto action = [this]() {
         m_markdown_source.Clear();
         m_span_open = false;
         m_current_origin = console::TextOrigin::normal;
         RenderHistory();
-    });
+    };
+
+    if (wxThread::IsMain())
+        action();
+    else
+        CallAfter(action);
 }
 
 void DialogueTab::Flush()
@@ -443,7 +585,7 @@ void DialogueTab::CloseOpenSpan()
 
 void DialogueTab::RenderHistory()
 {
-    m_history->SetPage(RenderMarkdownToHtml(m_markdown_source));
+    m_history->SetPage(RenderMarkdownToHtml(m_markdown_source, m_show_reasoning));
 
     // Scroll to the bottom so newly streamed text stays visible
     int x = 0;

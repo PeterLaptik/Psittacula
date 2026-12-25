@@ -66,6 +66,34 @@ namespace gui {
             /// use by this tab, or empty if none has been connected yet.
             const wxString& GetModelFilePath() const { return m_model_file_path; }
 
+            /// Loads a previously saved dialogue (see SaveDialogueFile()) -
+            /// a full JSON request body, as produced by AiClient::GetDialogueBody() -
+            /// from the given file, replacing this tab's whole conversation
+            /// state (same effect as psittacula-tui's "restore" command).
+            /// Connects a model first (EnsureClient()) if this tab has none
+            /// yet. Refuses while a query is running in this tab.
+            void OpenDialogueFile(const wxString &file_path);
+
+            /// Saves this tab's full dialogue state (JSON request body) to
+            /// the given file, so it can later be restored via
+            /// OpenDialogueFile() (same effect as psittacula-tui's "dump"
+            /// command). Does nothing (shows a warning) if no client/model
+            /// is connected yet.
+            void SaveDialogueFile(const wxString &file_path);
+
+            /// Exports the currently rendered conversation (the same
+            /// Markdown source backing the history view) to the given file,
+            /// for human reading/sharing - this is a one-way export, not
+            /// meant to be re-opened via OpenDialogueFile().
+            void ExportDialogueFile(const wxString &file_path);
+
+            /// Shows/hides "reasoning"-origin text in the history view
+            /// without discarding it: see RenderMarkdownToHtml()'s
+            /// show_reasoning parameter. Toggled by MainFrame's toolbar.
+            void SetReasoningVisible(bool visible);
+
+            bool IsReasoningVisible() const { return m_show_reasoning; }
+
             // console::TextReceiver
             void WriteLine(const std::string &message, console::TextOrigin origin = console::TextOrigin::normal) override;
             void Write(const std::string &message, console::TextOrigin origin = console::TextOrigin::normal) override;
@@ -143,6 +171,10 @@ namespace gui {
             // is still unclosed (i.e. the next chunk may still belong to the
             // same streamed run); see AppendOrigin()/CloseOpenSpan().
             bool m_span_open = false;
+
+            // Whether "reasoning"-origin text is currently shown in the
+            // history view; see SetReasoningVisible()/RenderHistory().
+            bool m_show_reasoning = true;
 
             std::thread m_query_thread;
             std::atomic<bool> m_query_running{false};

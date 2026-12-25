@@ -2,6 +2,7 @@
 
 #include <md4c-html.h>
 
+#include <cctype>
 #include <string>
 
 namespace gui {
@@ -12,6 +13,68 @@ namespace {
     {
         std::string *out = static_cast<std::string *>(userdata);
         out->append(data, size);
+    }
+
+    // DialogueTab::AppendOrigin() emits well-formed, non-nested
+    // <span class="origin-reasoning">...</span> runs into the Markdown
+    // source; md4c (inline raw HTML is allowed - see parser_flags below)
+    // passes <span> tags through to the HTML output unchanged. When
+    // reasoning display is toggled off, strip those runs entirely here
+    // rather than at the Markdown-source level, so the accumulated buffer
+    // itself is never mutated (toggling back on needs no re-render work
+    // beyond calling this function again with show_reasoning = true).
+    void StripReasoningSpans(std::string &html)
+    {
+        static const std::string kOpenTag = "<span class=\"origin-reasoning\">";
+        static const std::string kCloseTag = "</span>";
+
+        std::size_t pos = 0;
+        for (;;)
+        {
+            std::size_t open_pos = html.find(kOpenTag, pos);
+            if (open_pos == std::string::npos)
+                break;
+
+            std::size_t close_pos = html.find(kCloseTag, open_pos + kOpenTag.size());
+            if (close_pos == std::string::npos)
+                break;
+
+            html.erase(open_pos, (close_pos + kCloseTag.size()) - open_pos);
+            pos = open_pos;
+        }
+
+        // A reasoning run that filled an entire paragraph leaves an empty
+        // <p>...</p> (possibly with only whitespace/newlines inside)
+        // behind; collapse those too so hidden reasoning does not leave
+        // visible blank paragraphs in the history view.
+        pos = 0;
+        for (;;)
+        {
+            std::size_t open_pos = html.find("<p>", pos);
+            if (open_pos == std::string::npos)
+                break;
+
+            std::size_t close_pos = html.find("</p>", open_pos + 3);
+            if (close_pos == std::string::npos)
+                break;
+
+            std::size_t inner_begin = open_pos + 3;
+            std::size_t inner_end = close_pos;
+            bool only_whitespace = true;
+            for (std::size_t i = inner_begin; i < inner_end; ++i)
+            {
+                if (!std::isspace(static_cast<unsigned char>(html[i])))
+                {
+                    only_whitespace = false;
+                    break;
+                }
+            }
+
+            if (only_whitespace)
+                html.erase(open_pos, (close_pos + 4) - open_pos);
+
+            pos = only_whitespace ? open_pos : close_pos + 4;
+        }
     }
 
     // Small, self-contained stylesheet so rendered dialogue text stays
@@ -32,7 +95,7 @@ namespace {
         // console::TextOrigin colour mapping, applied by gui::DialogueTab
         // to runs of non-"normal"/"machine" text (reasoning, tool output,
         // system notices, errors) - mirrors the TUI's console colours.
-        "span.origin-reasoning{color:#808080;}"
+        "span.origin-reasoning{color:#808080;font-style:italic;}"
         "span.origin-tools{color:#008b8b;}"
         "span.origin-system{color:#8b008b;}"
         "span.origin-error{color:#c00000;font-weight:bold;}"
@@ -40,7 +103,7 @@ namespace {
 
 } // namespace
 
-wxString RenderMarkdownToHtml(const wxString &markdown_text)
+wxString RenderMarkdownToHtml(const wxString &markdown_text, bool show_reasoning)
 {
     const wxScopedCharBuffer utf8_input = markdown_text.ToUTF8();
     std::string html_body;
@@ -55,6 +118,9 @@ wxString RenderMarkdownToHtml(const wxString &markdown_text)
         &AppendHtmlChunk, &html_body,
         parser_flags, renderer_flags
     );
+
+    if (!show_reasoning)
+        StripReasoningSpans(html_body);
 
     wxString html;
     html << "<html><head>" << kHtmlStyle << "</head><body>"

@@ -4,6 +4,7 @@
 #include <wx/frame.h>
 #include <wx/aui/aui.h>
 #include <wx/aui/auibook.h>
+#include <wx/aui/auibar.h>
 #include <wx/notebook.h>
 
 #include "project_tree_ctrl.h"
@@ -35,6 +36,7 @@ namespace gui {
 
         private:
             void CreateMenuBar();
+            void CreateToolBar();
             void CreateLayout();
             wxWindow* CreateSidebar();
 
@@ -50,6 +52,21 @@ namespace gui {
             void OnModelsTreeContextMenu(wxTreeEvent &event);
             void OnSetModel(wxCommandEvent &event);
 
+            // Toolbar handlers: all act on the currently active (selected)
+            // dialogue tab - see GetActiveDialogueTab().
+            void OnOpenDialogue(wxCommandEvent &event);
+            void OnSaveDialogue(wxCommandEvent &event);
+            void OnExportDialogue(wxCommandEvent &event);
+            void OnToggleReasoning(wxCommandEvent &event);
+            // Keeps the "Show reasoning" tool's checked state in sync with
+            // the newly-activated tab (each DialogueTab tracks its own
+            // visibility flag independently).
+            void OnDialogueTabChanged(wxAuiNotebookEvent &event);
+
+            // Returns the DialogueTab in the currently selected dialogue
+            // tab, or nullptr if there is none (e.g. no tabs open).
+            class DialogueTab* GetActiveDialogueTab() const;
+
             // Path of the model file last right-clicked in the Models tree
             // (set by OnModelsTreeContextMenu(), consumed by OnSetModel()).
             wxString m_context_menu_model_path;
@@ -63,6 +80,8 @@ namespace gui {
 
             wxAuiNotebook *m_dialogue_notebook = nullptr;
 
+            wxAuiToolBar *m_tool_bar = nullptr;
+
             int m_dialogue_counter = 0;
 
             wxDECLARE_EVENT_TABLE();
@@ -72,7 +91,11 @@ namespace gui {
     enum
     {
         ID_NewDialogue = wxID_HIGHEST + 1,
-        ID_SetModel
+        ID_SetModel,
+        ID_OpenDialogue,
+        ID_SaveDialogue,
+        ID_ExportDialogue,
+        ID_ToggleReasoning
     };
 
 } // namespace gui
