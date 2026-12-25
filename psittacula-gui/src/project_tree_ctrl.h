@@ -29,6 +29,16 @@ namespace gui {
             /// string if nothing is usefully selected.
             wxString GetSelectedPath() const;
 
+            /// Full absolute path of an arbitrary tree item (not necessarily
+            /// the current selection, e.g. the item under a right-click that
+            /// has not been explicitly selected yet); empty if the item is
+            /// invalid or carries no path data (the lazy-population dummy
+            /// placeholder child).
+            wxString GetItemPath(const wxTreeItemId &item) const;
+
+            /// True if the given tree item represents a directory.
+            bool IsItemDir(const wxTreeItemId &item) const;
+
             /// Full absolute path of the project root folder.
             const wxString& GetRootPath() const { return m_root_path; }
 

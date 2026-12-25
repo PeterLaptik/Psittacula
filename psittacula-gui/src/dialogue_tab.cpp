@@ -134,16 +134,57 @@ void DialogueTab::EnsureClient()
         return;
     }
 
-    Model model = Model::FromFile(models.front());
-    m_client = model.GetClient();
-    m_client->SetLog(true);
+    ConnectModel(wxString::FromUTF8(models.front()));
+}
 
-    AppendOrigin(
-        wxString::Format("Connected model: **%s** (`%s`)\n", model.GetName(), model.GetHost()).ToStdString(),
-        console::TextOrigin::system
-    );
+void DialogueTab::ConnectModel(const wxString &model_file_path)
+{
+    try
+    {
+        Model model = Model::FromFile(model_file_path.ToStdString());
+        std::unique_ptr<AiClient> client = model.GetClient();
+        client->SetLog(true);
+
+        // Only commit once everything above succeeded without throwing
+        m_client = std::move(client);
+        m_model_file_path = model_file_path;
+
+        AppendOrigin(
+            wxString::Format("Connected model: **%s** (`%s`)\n", model.GetName(), model.GetHost()).ToStdString(),
+            console::TextOrigin::system
+        );
+    }
+    catch (const std::exception &e)
+    {
+        AppendOrigin(
+            wxString::Format("Failed to load model connection '%s': %s\n", model_file_path, e.what()).ToStdString(),
+            console::TextOrigin::error
+        );
+    }
+    catch (...)
+    {
+        AppendOrigin(
+            wxString::Format("Failed to load model connection '%s': unknown error\n", model_file_path).ToStdString(),
+            console::TextOrigin::error
+        );
+    }
+
     CloseOpenSpan();
     RenderHistory();
+}
+
+void DialogueTab::SetModelFile(const wxString &model_file_path)
+{
+    if (m_query_running.load())
+    {
+        wxMessageBox(
+            "A query is currently running in this tab; stop it before switching models.",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    ConnectModel(model_file_path);
 }
 
 void DialogueTab::OnSendClicked(wxCommandEvent &)

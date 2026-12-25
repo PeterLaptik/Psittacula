@@ -17,7 +17,11 @@ namespace gui {
     ///                (ProjectTreeCtrl - no outer / parent directories are
     ///                shown or reachable):
     ///                  - "Project"  - the project (sandbox) directory
-    ///                  - "Models"   - the workdir's models directory
+    ///                  - "Models"   - the workdir's models directory;
+    ///                                 right-clicking a model connection
+    ///                                 file offers a "Set model" context
+    ///                                 menu entry that connects it to the
+    ///                                 currently active dialogue tab
     ///                  - "Settings" - the workdir's settings (agent rules) directory
     ///  - right pane: tab widget for dialogues with AI (wxAuiNotebook), each
     ///                tab a DialogueTab - an interactive AiClient-backed
@@ -40,6 +44,16 @@ namespace gui {
             void OnAbout(wxCommandEvent &event);
             void OnTreeSelectionChanged(wxTreeEvent &event);
 
+            // Models tree: right-click context menu offering "Set model",
+            // which connects the currently active dialogue tab's AiClient
+            // to the clicked model connection file.
+            void OnModelsTreeContextMenu(wxTreeEvent &event);
+            void OnSetModel(wxCommandEvent &event);
+
+            // Path of the model file last right-clicked in the Models tree
+            // (set by OnModelsTreeContextMenu(), consumed by OnSetModel()).
+            wxString m_context_menu_model_path;
+
             wxAuiManager m_aui_manager;
 
             wxNotebook *m_sidebar_notebook = nullptr;
@@ -57,7 +71,8 @@ namespace gui {
     // Simple menu / control identifiers
     enum
     {
-        ID_NewDialogue = wxID_HIGHEST + 1
+        ID_NewDialogue = wxID_HIGHEST + 1,
+        ID_SetModel
     };
 
 } // namespace gui

@@ -53,6 +53,19 @@ namespace gui {
             DialogueTab(const DialogueTab&) = delete;
             DialogueTab& operator=(const DialogueTab&) = delete;
 
+            /// Explicitly (re)connects this tab to the model described by
+            /// the given connection file (one of the *.txt files under the
+            /// "Models" sidebar tab), replacing whatever client/model this
+            /// tab was using (if any). Used by MainFrame's "Set model"
+            /// context menu on the Models tree. Refuses (and shows a
+            /// warning) while a query is running in this tab, since that
+            /// would tear down the client the worker thread is using.
+            void SetModelFile(const wxString &model_file_path);
+
+            /// Full absolute path of the model connection file currently in
+            /// use by this tab, or empty if none has been connected yet.
+            const wxString& GetModelFilePath() const { return m_model_file_path; }
+
             // console::TextReceiver
             void WriteLine(const std::string &message, console::TextOrigin origin = console::TextOrigin::normal) override;
             void Write(const std::string &message, console::TextOrigin origin = console::TextOrigin::normal) override;
@@ -71,6 +84,11 @@ namespace gui {
 
             // Picks up the first available model connection on first use
             void EnsureClient();
+
+            // Shared by EnsureClient() and SetModelFile(): loads the model
+            // connection file and (re)creates m_client, reporting the
+            // outcome as a system/error message in the history.
+            void ConnectModel(const wxString &model_file_path);
 
             void SendCurrentInput();
             // Starts a query on a worker thread, if none is already running
@@ -117,6 +135,7 @@ namespace gui {
             wxStaticText *m_status_label = nullptr;
 
             std::unique_ptr<AiClient> m_client;
+            wxString m_model_file_path;
 
             wxString m_markdown_source;
             console::TextOrigin m_current_origin = console::TextOrigin::normal;

@@ -170,12 +170,25 @@ void ProjectTreeCtrl::OnItemExpanding(wxTreeEvent &event)
 
 wxString ProjectTreeCtrl::GetSelectedPath() const
 {
-    wxTreeItemId sel = GetSelection();
-    if (!sel.IsOk())
+    return GetItemPath(GetSelection());
+}
+
+wxString ProjectTreeCtrl::GetItemPath(const wxTreeItemId &item) const
+{
+    if (!item.IsOk())
         return wxEmptyString;
 
-    auto *data = dynamic_cast<ItemData *>(GetItemData(sel));
+    auto *data = dynamic_cast<ItemData *>(GetItemData(item));
     return data ? data->GetFullPath() : wxEmptyString;
+}
+
+bool ProjectTreeCtrl::IsItemDir(const wxTreeItemId &item) const
+{
+    if (!item.IsOk())
+        return false;
+
+    auto *data = dynamic_cast<ItemData *>(GetItemData(item));
+    return data && data->IsDir();
 }
 
 } // namespace gui

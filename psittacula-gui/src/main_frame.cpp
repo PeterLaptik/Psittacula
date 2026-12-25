@@ -12,6 +12,7 @@ wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_MENU(wxID_EXIT, MainFrame::OnExit)
     EVT_MENU(wxID_ABOUT, MainFrame::OnAbout)
     EVT_MENU(ID_NewDialogue, MainFrame::OnNewDialogue)
+    EVT_MENU(ID_SetModel, MainFrame::OnSetModel)
     EVT_TREE_SEL_CHANGED(wxID_ANY, MainFrame::OnTreeSelectionChanged)
 wxEND_EVENT_TABLE()
 
@@ -67,7 +68,7 @@ void MainFrame::CreateLayout()
     // Start with one empty dialogue tab
     m_dialogue_notebook->AddPage(new DialogueTab(m_dialogue_notebook, "Dialogue 1"), "Dialogue 1", true);
 
-    // wxAUI panes: left = sidebar (Project / Models / Settings tabs), center = dialogue tabs
+    // wxAUI panes: left = sidebar (Project / Models / Rules tabs), center = dialogue tabs
     wxAuiPaneInfo pane_left;
     pane_left.Name("sidebar")
         .Caption("Explorer")
@@ -102,10 +103,14 @@ wxWindow* MainFrame::CreateSidebar()
     m_sidebar_notebook->AddPage(m_project_tree, "Project");
 
     // "Models" tab: model connection files (Psittacula/models/*.txt).
+    // Right-clicking a model file offers a "Set model" context menu entry
+    // (bound directly on this instance, rather than via the class-wide
+    // event table, since the Project/Settings trees should not have it).
     m_models_tree = new ProjectTreeCtrl(
         m_sidebar_notebook, wxID_ANY,
         wxString::FromUTF8(working_dir.GetModelsDir())
     );
+    m_models_tree->Bind(wxEVT_TREE_ITEM_RIGHT_CLICK, &MainFrame::OnModelsTreeContextMenu, this);
     m_sidebar_notebook->AddPage(m_models_tree, "Models");
 
     // "Settings" tab: agent rules / system prompts (Psittacula/settings/*.txt).
@@ -113,7 +118,7 @@ wxWindow* MainFrame::CreateSidebar()
         m_sidebar_notebook, wxID_ANY,
         wxString::FromUTF8(working_dir.GetSettingsDir())
     );
-    m_sidebar_notebook->AddPage(m_settings_tree, "Settings");
+    m_sidebar_notebook->AddPage(m_settings_tree, "Rules");
 
     return m_sidebar_notebook;
 }
@@ -159,6 +164,48 @@ void MainFrame::OnTreeSelectionChanged(wxTreeEvent &event)
     wxString path = tree->GetSelectedPath();
     if (!path.IsEmpty())
         SetStatusText(path);
+}
+
+void MainFrame::OnModelsTreeContextMenu(wxTreeEvent &event)
+{
+    wxTreeItemId item = event.GetItem();
+    if (!item.IsOk() || m_models_tree->IsItemDir(item))
+        return;
+
+    wxString path = m_models_tree->GetItemPath(item);
+    if (path.IsEmpty())
+        return;
+
+    // Select the right-clicked item too, so it is visually obvious which
+    // file the menu (and the status bar) refer to.
+    m_models_tree->SelectItem(item);
+    m_context_menu_model_path = path;
+
+    wxMenu menu;
+    menu.Append(ID_SetModel, "Set model", "Connect the active dialogue tab to this model");
+    m_models_tree->PopupMenu(&menu);
+}
+
+void MainFrame::OnSetModel(wxCommandEvent &)
+{
+    if (m_context_menu_model_path.IsEmpty())
+        return;
+
+    int selection = m_dialogue_notebook->GetSelection();
+    if (selection == wxNOT_FOUND)
+    {
+        wxMessageBox(
+            "No active dialogue tab. Open a dialogue tab first (Ctrl+T).",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    auto *tab = dynamic_cast<DialogueTab *>(m_dialogue_notebook->GetPage(selection));
+    if (!tab)
+        return;
+
+    tab->SetModelFile(m_context_menu_model_path);
 }
 
 } // namespace gui
