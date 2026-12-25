@@ -3,10 +3,13 @@
 #include <wx/imaglist.h>
 #include <wx/artprov.h>
 #include <wx/filename.h>
+#include <wx/dcmemory.h>
+#include <wx/bmpbndl.h>
 
 #include <filesystem>
 #include <vector>
 #include <algorithm>
+#include <functional>
 #include <system_error>
 
 namespace fs = std::filesystem;
@@ -14,13 +17,55 @@ namespace fs = std::filesystem;
 namespace gui {
 
 namespace {
-    // Image list indices (standard wxArtProvider icons for folder / file)
+    // Image list indices (standard wxArtProvider icons for folder / file,
+    // plus green-check versions of the file icon for "active" marking)
     enum
     {
         kImgFolderClosed = 0,
         kImgFolderOpen,
-        kImgFile
+        kImgFile,
+        kImgFileChecked
     };
+
+    // Draws a 16x16 image: the source bitmap in the top-left corner and a
+    // small green check mark ("v") in the bottom-right corner on top of it.
+    wxBitmap MakeCheckedBitmap(const wxBitmap &source)
+    {
+        const int size = source.GetLogicalWidth();
+        wxMemoryDC mdc;
+
+        wxBitmap result(size, size, mdc);
+        mdc.SelectObject(result);
+
+        // Transparent background so the tree's own backdrop shows through
+        mdc.SetBackground(*wxTRANSPARENT_BRUSH);
+        mdc.Clear();
+
+        if (source.IsOk())
+            mdc.DrawBitmap(source, 0, 0, true);
+
+        // A chunky "v" in the bottom-right corner, drawn in three strokes
+        const wxColour green(0, 140, 0);
+        mdc.SetPen(wxPen(green, 2));
+        mdc.SetBrush(wxNullBrush);
+
+        const int x1 = size - 6;
+        const int y1 = size - 4;
+        const int x2 = size - 4;
+        const int y2 = size - 7;
+        const int x3 = size - 1;
+        const int y3 = size - 11;
+
+        mdc.DrawLine(x1, y1, x2, y2);
+        mdc.DrawLine(x2, y2, x3, y3);
+
+        // Thicken: the same strokes shifted 1 px left make a ~3px-wide v
+        mdc.DrawLine(x1 - 1, y1, x2 - 1, y2);
+        mdc.DrawLine(x2 - 1, y2, x3 - 1, y3);
+
+        mdc.SelectObject(wxNullBitmap);
+        return result;
+    }
 
     bool IsDummyNode(wxTreeCtrl *tree, const wxTreeItemId &item)
     {
@@ -63,12 +108,15 @@ ProjectTreeCtrl::ProjectTreeCtrl(wxWindow *parent, wxWindowID id, const wxString
     // visible (no wxTR_HIDE_ROOT): it is the single top-level node, labeled
     // with the project folder name, with no parent/outer-directory item
     // above it to navigate into.
-    // Simple folder / file icons from the platform art provider; good enough
-    // for a tree that only ever shows directories and file names.
-    wxImageList *images = new wxImageList(16, 16, true, 3);
+    // Simple folder / file icons from the platform art provider, plus a
+    // green-check variant of the file icon used to badge "active" entries;
+    // good enough for a tree that only ever shows directories and file names.
+    wxBitmap file_icon = wxArtProvider::GetBitmap(wxART_NORMAL_FILE, wxART_OTHER, wxSize(16, 16));
+    wxImageList *images = new wxImageList(16, 16, true, 4);
     images->Add(wxArtProvider::GetBitmap(wxART_FOLDER, wxART_OTHER, wxSize(16, 16)));
     images->Add(wxArtProvider::GetBitmap(wxART_FOLDER_OPEN, wxART_OTHER, wxSize(16, 16)));
-    images->Add(wxArtProvider::GetBitmap(wxART_NORMAL_FILE, wxART_OTHER, wxSize(16, 16)));
+    images->Add(file_icon);
+    images->Add(MakeCheckedBitmap(file_icon));
     AssignImageList(images);
 
     SetRootPath(root_path);
@@ -146,6 +194,7 @@ void ProjectTreeCtrl::PopulateChildren(const wxTreeItemId &parent_item, const wx
             e.is_dir ? kImgFolderOpen : kImgFile,
             new ItemData(e.full_path, e.is_dir)
         );
+        ApplyImage(item);
 
         if (e.is_dir)
         {
@@ -154,6 +203,63 @@ void ProjectTreeCtrl::PopulateChildren(const wxTreeItemId &parent_item, const wx
             AppendItem(item, wxEmptyString);
         }
     }
+}
+
+void ProjectTreeCtrl::ApplyImage(const wxTreeItemId &item)
+{
+    auto *data = dynamic_cast<ItemData *>(GetItemData(item));
+    if (!data)
+        return;
+
+    const bool marked = std::find(
+        m_marked_paths.begin(), m_marked_paths.end(), data->GetFullPath()
+    ) != m_marked_paths.end();
+
+    if (data->IsDir())
+    {
+        SetItemImage(item, kImgFolderClosed, wxTreeItemIcon_Normal);
+        SetItemImage(item, kImgFolderOpen, wxTreeItemIcon_Expanded);
+    }
+    else
+    {
+        const int image = marked ? kImgFileChecked : kImgFile;
+        SetItemImage(item, image, wxTreeItemIcon_Normal);
+        SetItemImage(item, image, wxTreeItemIcon_Selected);
+    }
+}
+
+void ProjectTreeCtrl::SetMarkedPaths(const std::vector<wxString> &paths)
+{
+    if (m_marked_paths == paths)
+        return;
+
+    m_marked_paths = paths;
+
+    // Full refresh: re-apply images to the root and to every already
+    // materialized (visible or expanded) item recursively. Unexpanded
+    // directories hold only the plain placeholder child, which carries
+    // no item data and is skipped by the ApplyImage() guard.
+    wxTreeItemId root = GetRootItem();
+    if (!root.IsOk())
+        return;
+
+    // Recursive visitor over the materialized tree
+    std::function<void(const wxTreeItemId &)> visit =
+        [&](const wxTreeItemId &parent)
+    {
+        if (GetItemData(parent))
+            ApplyImage(parent);
+
+        wxTreeItemIdValue cookie;
+        for (wxTreeItemId child = GetFirstChild(parent, cookie);
+             child.IsOk();
+             child = GetNextChild(parent, cookie))
+        {
+            visit(child);
+        }
+    };
+
+    visit(root);
 }
 
 void ProjectTreeCtrl::OnItemExpanding(wxTreeEvent &event)

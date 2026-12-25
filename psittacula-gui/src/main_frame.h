@@ -52,6 +52,29 @@ namespace gui {
             void OnModelsTreeContextMenu(wxTreeEvent &event);
             void OnSetModel(wxCommandEvent &event);
 
+            // Project tree: right-click on the tree's root (the project
+            // folder itself) opens a context menu offering to pick a new
+            // project (sandbox) directory.
+            void OnProjectTreeContextMenu(wxTreeEvent &event);
+            // Shows a directory picker and re-roots the Project tree (and
+            // re-points WorkingDir's sandbox, so the agent's file tools follow)
+            // at the chosen directory.
+            void OnChooseProjectDir(wxCommandEvent &event);
+
+            // Project tree: right-click a *file* offers a "Read" entry, which
+            // adds a "Read <path>" line into the active dialogue tab's input
+            // (for the user to review and send).
+            void OnProjectTreeFileContextMenu(wxTreeEvent &event);
+            void OnReadFile(wxCommandEvent &event);
+            // Path of the Project-tree file right-clicked last (set by
+            // OnProjectTreeFileContextMenu(), consumed by OnReadFile()).
+            wxString m_context_menu_file_path;
+
+            // Model menu: "Create..." opens a small form mirroring the TUI's
+            // "/model create" flow and writes a new model connection file
+            // into the workdir's models directory.
+            void OnCreateModel(wxCommandEvent &event);
+
             // Toolbar handlers: all act on the currently active (selected)
             // dialogue tab - see GetActiveDialogueTab().
             void OnOpenDialogue(wxCommandEvent &event);
@@ -66,6 +89,11 @@ namespace gui {
             // Returns the DialogueTab in the currently selected dialogue
             // tab, or nullptr if there is none (e.g. no tabs open).
             class DialogueTab* GetActiveDialogueTab() const;
+
+            // Re-badges the Models tree so the connection file of the
+            // active dialogue tab (only) carries the green check-mark
+            // overlay. Attached to every tab's model-changed callback.
+            void RefreshModelMarks();
 
             // Path of the model file last right-clicked in the Models tree
             // (set by OnModelsTreeContextMenu(), consumed by OnSetModel()).
@@ -95,7 +123,10 @@ namespace gui {
         ID_OpenDialogue,
         ID_SaveDialogue,
         ID_ExportDialogue,
-        ID_ToggleReasoning
+        ID_ToggleReasoning,
+        ID_ChooseProjectDir,
+        ID_ReadFile,
+        ID_CreateModel
     };
 
 } // namespace gui

@@ -5,7 +5,15 @@
 #include <wx/menu.h>
 #include <wx/msgdlg.h>
 #include <wx/filedlg.h>
+#include <wx/dirdlg.h>
 #include <wx/artprov.h>
+#include <wx/dialog.h>
+#include <wx/gbsizer.h>
+#include <wx/textctrl.h>
+#include <wx/stattext.h>
+
+#include <fstream>
+#include <filesystem>
 
 namespace gui {
 
@@ -15,6 +23,9 @@ wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_MENU(wxID_ABOUT, MainFrame::OnAbout)
     EVT_MENU(ID_NewDialogue, MainFrame::OnNewDialogue)
     EVT_MENU(ID_SetModel, MainFrame::OnSetModel)
+    EVT_MENU(ID_ChooseProjectDir, MainFrame::OnChooseProjectDir)
+    EVT_MENU(ID_ReadFile, MainFrame::OnReadFile)
+    EVT_MENU(ID_CreateModel, MainFrame::OnCreateModel)
     EVT_TOOL(ID_NewDialogue, MainFrame::OnNewDialogue)
     EVT_TOOL(ID_OpenDialogue, MainFrame::OnOpenDialogue)
     EVT_TOOL(ID_SaveDialogue, MainFrame::OnSaveDialogue)
@@ -48,14 +59,19 @@ void MainFrame::CreateMenuBar()
 {
     wxMenu *menu_file = new wxMenu();
     menu_file->Append(ID_NewDialogue, "&New dialogue tab\tCtrl+T", "Open a new AI dialogue tab");
-    menu_file->AppendSeparator();
-    menu_file->Append(wxID_EXIT);
+    menu_file->Append(ID_OpenDialogue, "&Open dialogue...", "Open a saved dialogue into the active tab");
+    menu_file->Append(ID_SaveDialogue, "&Save dialogue...", "Save the active tab's dialogue");
+    menu_file->Append(ID_ExportDialogue, "&Export dialogue...", "Export the active tab's dialogue as Markdown");
+
+    wxMenu *menu_model = new wxMenu();
+    menu_model->Append(ID_CreateModel, "&Create...", "Create a new model connection file");
 
     wxMenu *menu_help = new wxMenu();
     menu_help->Append(wxID_ABOUT);
 
     wxMenuBar *menu_bar = new wxMenuBar();
     menu_bar->Append(menu_file, "&File");
+    menu_bar->Append(menu_model, "&Model");
     menu_bar->Append(menu_help, "&Help");
 
     SetMenuBar(menu_bar);
@@ -129,7 +145,9 @@ void MainFrame::CreateLayout()
     );
 
     // Start with one empty dialogue tab
-    m_dialogue_notebook->AddPage(new DialogueTab(m_dialogue_notebook, "Dialogue 1"), "Dialogue 1", true);
+    DialogueTab *first_tab = new DialogueTab(m_dialogue_notebook, "Dialogue 1");
+    first_tab->SetModelChangedCallback([this]() { RefreshModelMarks(); });
+    m_dialogue_notebook->AddPage(first_tab, "Dialogue 1", true);
 
     // wxAUI panes: left = sidebar (Project / Models / Rules tabs), center = dialogue tabs
     wxAuiPaneInfo pane_left;
@@ -158,11 +176,14 @@ wxWindow* MainFrame::CreateSidebar()
     m_sidebar_notebook = new wxNotebook(this, wxID_ANY);
 
     // "Project" tab: the project (sandbox) directory - files the agent's
-    // tools are allowed to read/create/modify.
+    // tools are allowed to read/create/modify. Right-clicking the tree's
+    // root (the project folder itself) offers picking a different project
+    // directory.
     m_project_tree = new ProjectTreeCtrl(
         m_sidebar_notebook, wxID_ANY,
         wxString::FromUTF8(working_dir.GetProjectDir())
     );
+    m_project_tree->Bind(wxEVT_TREE_ITEM_RIGHT_CLICK, &MainFrame::OnProjectTreeContextMenu, this);
     m_sidebar_notebook->AddPage(m_project_tree, "Project");
 
     // "Models" tab: model connection files (Psittacula/models/*.txt).
@@ -201,7 +222,9 @@ void MainFrame::OnNewDialogue(wxCommandEvent &)
 {
     ++m_dialogue_counter;
     wxString label = wxString::Format("Dialogue %d", m_dialogue_counter + 1);
-    m_dialogue_notebook->AddPage(new DialogueTab(m_dialogue_notebook, label), label, true);
+    DialogueTab *tab = new DialogueTab(m_dialogue_notebook, label);
+    tab->SetModelChangedCallback([this]() { RefreshModelMarks(); });
+    m_dialogue_notebook->AddPage(tab, label, true);
 }
 
 void MainFrame::OnAbout(wxCommandEvent &)
@@ -267,6 +290,241 @@ void MainFrame::OnSetModel(wxCommandEvent &)
     tab->SetModelFile(m_context_menu_model_path);
 }
 
+void MainFrame::OnProjectTreeContextMenu(wxTreeEvent &event)
+{
+    wxTreeItemId item = event.GetItem();
+    if (!item.IsOk())
+        return;
+
+    wxString path = m_project_tree->GetItemPath(item);
+    if (path.IsEmpty())
+        return;
+
+    // Select the right-clicked item so the status bar reflects it
+    m_project_tree->SelectItem(item);
+
+    // The tree is strictly rooted at the project folder; only the root
+    // item itself represents "the project directory" as a whole (its
+    // children are contents *inside* the current sandbox), so the
+    // "choose project directory" entry is offered for the root only,
+    // while plain files additionally get a "Read" entry.
+    wxMenu menu;
+    if (path == m_project_tree->GetRootPath())
+    {
+        menu.Append(
+            ID_ChooseProjectDir,
+            "Choose project directory...",
+            "Pick a new project (sandbox) directory"
+        );
+    }
+    else if (!m_project_tree->IsItemDir(item))
+    {
+        m_context_menu_file_path = path;
+        menu.Append(
+            ID_ReadFile,
+            "Read",
+            "Add a 'Read <path>' line to the active dialogue tab's input"
+        );
+    }
+    else
+    {
+        return; // no entries for plain subdirectories
+    }
+
+    m_project_tree->PopupMenu(&menu);
+}
+
+void MainFrame::OnChooseProjectDir(wxCommandEvent &)
+{
+    // Default the picker to the current project directory
+    wxDirDialog dialog(
+        this,
+        "Choose project directory",
+        m_project_tree->GetRootPath(),
+        wxDD_DEFAULT_STYLE | wxDD_DIR_MUST_EXIST
+    );
+
+    if (dialog.ShowModal() != wxID_OK)
+        return;
+
+    const wxString new_path = dialog.GetPath();
+    if (new_path.IsEmpty() || new_path == m_project_tree->GetRootPath())
+        return;
+
+    // Re-point the engine's sandbox (file-tool root, project memory
+    // location) at the chosen directory...
+    WorkingDir::GetInstance().SetProjectDir(new_path.ToStdString());
+
+    // ...and re-root the tree there (discards and re-reads the old tree)
+    m_project_tree->SetRootPath(new_path);
+
+    SetStatusText(new_path);
+}
+
+void MainFrame::OnReadFile(wxCommandEvent &)
+{
+    if (m_context_menu_file_path.IsEmpty())
+        return;
+
+    DialogueTab *tab = GetActiveDialogueTab();
+    if (!tab)
+    {
+        wxMessageBox(
+            "No active dialogue tab. Open a dialogue tab first (Ctrl+T).",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    tab->AppendInputLine("Read " + m_context_menu_file_path);
+}
+
+void MainFrame::OnCreateModel(wxCommandEvent &)
+{
+    // A small modal form mirroring the TUI's "/model create" prompts:
+    // every field maps 1:1 to a line of the TUI-created connection file.
+    wxDialog dialog(this, wxID_ANY, "Create model connection",
+        wxDefaultPosition, wxDefaultSize,
+        wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+
+    // NOTE: every control (labels, text fields and the OK/Cancel buttons)
+    // is parented to the dialog itself and laid out by the dialog's own
+    // sizer. Do NOT introduce an intermediate wxPanel here: the standard
+    // button sizer returned by CreateStdDialogButtonSizer() parents its
+    // buttons to the dialog, so it must be attached to the dialog's sizer -
+    // putting it into another window's sizer trips a wxASSERT in debug
+    // builds ("a window must not be laid out by a sizer owned by a
+    // different window").
+    wxGridBagSizer *grid = new wxGridBagSizer(6, 6);
+
+    auto make_text = [&dialog](const wxString &value = wxEmptyString) {
+        return new wxTextCtrl(&dialog, wxID_ANY, value,
+            wxDefaultPosition, wxSize(360, -1));
+    };
+
+    auto *file_name = make_text();
+    auto *model_name = make_text();
+    auto *host = make_text("http://localhost:8080");
+    auto *chat_endpoint = make_text("/v1/chat/completions");
+    auto *context_size = make_text();
+    auto *api_key_env = make_text();
+
+    int row = 0;
+    auto add_row = [&](const wxString &label_text, wxTextCtrl *ctrl, const wxString &hint) {
+        grid->Add(new wxStaticText(&dialog, wxID_ANY, label_text),
+            wxGBPosition(row, 0), wxDefaultSpan, wxALIGN_CENTER_VERTICAL);
+        grid->Add(ctrl, wxGBPosition(row, 1), wxDefaultSpan, wxEXPAND);
+        grid->Add(new wxStaticText(&dialog, wxID_ANY, hint),
+            wxGBPosition(row, 2), wxDefaultSpan, wxALIGN_CENTER_VERTICAL);
+        ++row;
+    };
+
+    add_row("File name:", file_name, "*.txt");
+    add_row("Model name:", model_name, "e.g. gpt-4o");
+    add_row("Host:", host, "e.g. http://localhost:8080");
+    add_row("Chat endpoint:", chat_endpoint, "optional; default /v1/chat/completions");
+    add_row("Context size:", context_size, "optional; empty for llama.cpp");
+    add_row("API key env var:", api_key_env, "optional; e.g. MY_API_KEY");
+
+    grid->AddGrowableCol(1);
+
+    // The whole dialog is laid out by one dialog-owned sizer: the field
+    // grid on top, the standard OK/Cancel row (whose buttons are children
+    // of the dialog) below.
+    wxBoxSizer *top = new wxBoxSizer(wxVERTICAL);
+    top->Add(grid, 1, wxEXPAND | wxALL, 12);
+
+    wxBoxSizer *buttons = dialog.CreateStdDialogButtonSizer(wxOK | wxCANCEL);
+    top->Add(buttons, 0, wxALIGN_RIGHT | wxLEFT | wxRIGHT | wxBOTTOM, 12);
+
+    dialog.SetSizer(top);
+    dialog.Fit();
+
+    if (dialog.ShowModal() != wxID_OK)
+        return;
+
+    // Trim() is a non-const modifier, so work on mutable copies
+    auto trimmed = [](wxString s) {
+        s.Trim(true);
+        s.Trim(false);
+        return s;
+    };
+
+    const wxString file_name_v = trimmed(file_name->GetValue());
+    const wxString model_name_v = trimmed(model_name->GetValue());
+    const wxString host_v = trimmed(host->GetValue());
+    const wxString chat_endpoint_v = trimmed(chat_endpoint->GetValue());
+    const wxString context_size_v = trimmed(context_size->GetValue());
+    const wxString api_key_env_v = trimmed(api_key_env->GetValue());
+
+    if (file_name_v.IsEmpty() || model_name_v.IsEmpty() || host_v.IsEmpty())
+    {
+        wxMessageBox(
+            "File name, model name and host are required.",
+            "Create model connection", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    // Sanitize the file name (strip path separators/whitespace)
+    wxString safe_name = file_name_v;
+    safe_name.Replace(" ", "_");
+    safe_name.Replace(":", "_");
+    safe_name.Replace("\\", "_");
+    safe_name.Replace("/", "_");
+    if (!safe_name.EndsWith(".txt"))
+        safe_name << ".txt";
+
+    const std::string models_dir = WorkingDir::GetInstance().GetModelsDir();
+    const std::string file_path =
+        (std::filesystem::path(models_dir) / safe_name.ToStdString()).string();
+
+    std::ofstream out(file_path, std::ios::out | std::ios::trunc);
+    if (!out)
+    {
+        wxMessageBox(
+            wxString::Format("Failed to open file for writing:\n%s", file_path),
+            "Create model connection", wxOK | wxICON_ERROR, this
+        );
+        return;
+    }
+
+    // Same key = value layout the TUI wizard (and Model::FromFile) expect
+    out << "# Model name\n";
+    out << "name=" << model_name_v.ToStdString() << "\n\n";
+
+    out << "# Host\n";
+    out << "# The value will be concatenated with the chat completion endpoint for requests\n";
+    out << "host=" << host_v.ToStdString() << "\n\n";
+
+    out << "# Chat completion endpoint (optional)\n";
+    if (!chat_endpoint_v.IsEmpty())
+        out << "chat_endpoint=" << chat_endpoint_v.ToStdString() << "\n\n";
+    else
+        out << "# chat_endpoint=/v1/chat/completions\n\n";
+
+    out << "# Context size: maximum context length for the model (optional)\n";
+    if (!context_size_v.IsEmpty())
+        out << "context_size=" << context_size_v.ToStdString() << "\n";
+    else
+        out << "# context_size=\n";
+
+    out << "# Bearer key comes from the environment only; it is never stored in this file.\n";
+    if (!api_key_env_v.IsEmpty())
+        out << "api_key_env=" << api_key_env_v.ToStdString() << "\n";
+    else
+        out << "# api_key_env=MY_API_KEY\n";
+    out.close();
+
+    WorkingDir::GetInstance().UpdateModels();
+
+    // Re-root the Models sidebar tree so the new file shows up immediately
+    if (m_models_tree)
+        m_models_tree->SetRootPath(wxString::FromUTF8(models_dir));
+
+    SetStatusText(wxString::Format("Model connection created: %s", file_path));
+}
+
 DialogueTab* MainFrame::GetActiveDialogueTab() const
 {
     if (!m_dialogue_notebook)
@@ -277,6 +535,22 @@ DialogueTab* MainFrame::GetActiveDialogueTab() const
         return nullptr;
 
     return dynamic_cast<DialogueTab *>(m_dialogue_notebook->GetPage(selection));
+}
+
+void MainFrame::RefreshModelMarks()
+{
+    if (!m_models_tree || !m_dialogue_notebook)
+        return;
+
+    // The check mark goes to the connection file of the *active* tab only:
+    // the real model state lives in the tabs, so closing/removing a tab
+    // naturally drops its mark too.
+    std::vector<wxString> marked;
+    DialogueTab *tab = GetActiveDialogueTab();
+    if (tab && !tab->GetModelFilePath().IsEmpty())
+        marked.push_back(tab->GetModelFilePath());
+
+    m_models_tree->SetMarkedPaths(marked);
 }
 
 void MainFrame::OnOpenDialogue(wxCommandEvent &)
@@ -370,6 +644,9 @@ void MainFrame::OnDialogueTabChanged(wxAuiNotebookEvent &event)
     DialogueTab *tab = GetActiveDialogueTab();
     if (tab && m_tool_bar)
         m_tool_bar->ToggleTool(ID_ToggleReasoning, tab->IsReasoningVisible());
+
+    // The check mark in the Models tree follows the active tab as well
+    RefreshModelMarks();
 }
 
 } // namespace gui

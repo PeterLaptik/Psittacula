@@ -4,6 +4,8 @@
 #include <wx/treectrl.h>
 #include <wx/string.h>
 
+#include <vector>
+
 namespace gui {
 
     /// A directory tree that is strictly rooted at a given project folder.
@@ -42,15 +44,27 @@ namespace gui {
             /// Full absolute path of the project root folder.
             const wxString& GetRootPath() const { return m_root_path; }
 
+            /// Marks the given items with an extra green check-mark image
+            /// (overlaid on the normal file/folder icon). Used by MainFrame
+            /// to badge the model connection file of the active dialogue
+            /// tab; pass an empty list to clear all marks.
+            void SetMarkedPaths(const std::vector<wxString> &paths);
+
         private:
             class ItemData;
 
             void PopulateRoot();
             void PopulateChildren(const wxTreeItemId &parent_item, const wxString &parent_path);
 
+            // Applies the current overlay (or plain) image index to a item
+            void ApplyImage(const wxTreeItemId &item);
+
             void OnItemExpanding(wxTreeEvent &event);
 
             wxString m_root_path;
+
+            // Paths currently badged with the check-mark overlay
+            std::vector<wxString> m_marked_paths;
 
             wxDECLARE_EVENT_TABLE();
     };

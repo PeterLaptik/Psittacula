@@ -50,6 +50,13 @@ DialogueTab::DialogueTab(wxWindow *parent, const wxString &label)
 
 DialogueTab::~DialogueTab()
 {
+    // Tell MainFrame first, while 'this' is still fully alive: it drops its
+    // model-changed callback so nothing journeys back into this tab
+    // afterwards.
+    m_callback_destroying = true;
+    if (m_model_changed_callback)
+        m_model_changed_callback();
+
     if (m_client)
         m_client->CancelRequest();
 
@@ -94,10 +101,16 @@ void DialogueTab::BuildUi(const wxString &label)
     m_send_button = new wxButton(this, wxID_ANY, "Send");
     m_stop_button = new wxButton(this, wxID_ANY, "Stop");
     m_stop_button->Enable(false);
+    m_clear_button = new wxButton(this, wxID_ANY, "Clear");
+    m_compress_button = new wxButton(this, wxID_ANY, "Compress");
 
     wxBoxSizer *buttons_sizer = new wxBoxSizer(wxVERTICAL);
     buttons_sizer->Add(m_send_button, 0, wxEXPAND | wxBOTTOM, 4);
-    buttons_sizer->Add(m_stop_button, 0, wxEXPAND);
+    buttons_sizer->Add(m_stop_button, 0, wxEXPAND | wxBOTTOM, 4);
+    // Extra space so Clear/Compress are visually separated from Send/Stop:
+    // they are context-admin actions rather than part of the send flow
+    buttons_sizer->Add(m_clear_button, 0, wxEXPAND | wxBOTTOM, 10);
+    buttons_sizer->Add(m_compress_button, 0, wxEXPAND);
 
     wxBoxSizer *input_sizer = new wxBoxSizer(wxHORIZONTAL);
     input_sizer->Add(m_input, 1, wxEXPAND | wxRIGHT, 4);
@@ -111,6 +124,8 @@ void DialogueTab::BuildUi(const wxString &label)
 
     m_send_button->Bind(wxEVT_BUTTON, &DialogueTab::OnSendClicked, this);
     m_stop_button->Bind(wxEVT_BUTTON, &DialogueTab::OnStopClicked, this);
+    m_clear_button->Bind(wxEVT_BUTTON, &DialogueTab::OnClearClicked, this);
+    m_compress_button->Bind(wxEVT_BUTTON, &DialogueTab::OnCompressClicked, this);
     m_input->Bind(wxEVT_KEY_DOWN, &DialogueTab::OnInputKeyDown, this);
 }
 
@@ -150,6 +165,8 @@ void DialogueTab::ConnectModel(const wxString &model_file_path)
         // Only commit once everything above succeeded without throwing
         m_client = std::move(client);
         m_model_file_path = model_file_path;
+
+        NotifyModelChanged(); // MainFrame re-badges the Models tree
 
         AppendOrigin(
             wxString::Format("Connected model: **%s** (`%s`)\n", model.GetName(), model.GetHost()).ToStdString(),
@@ -292,6 +309,17 @@ void DialogueTab::ExportDialogueFile(const wxString &file_path)
     RenderHistory();
 }
 
+void DialogueTab::SetModelChangedCallback(const std::function<void()> &callback)
+{
+    m_model_changed_callback = callback;
+}
+
+void DialogueTab::NotifyModelChanged()
+{
+    if (!m_callback_destroying && m_model_changed_callback)
+        m_model_changed_callback();
+}
+
 void DialogueTab::SetReasoningVisible(bool visible)
 {
     if (m_show_reasoning == visible)
@@ -299,6 +327,122 @@ void DialogueTab::SetReasoningVisible(bool visible)
 
     m_show_reasoning = visible;
     RenderHistory();
+}
+
+void DialogueTab::ClearContext()
+{
+    if (m_query_running.load() || g_any_query_running.load())
+    {
+        wxMessageBox(
+            "A query is running; stop it before clearing the context.",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    if (!m_client)
+    {
+        wxMessageBox(
+            "No active model connection in this tab yet; nothing to clear.",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    if (wxMessageBox(
+            "Clear this dialogue's context? The conversation history view will be reset.",
+            "Clear context", wxYES_NO | wxICON_QUESTION, this
+        ) != wxYES)
+    {
+        return;
+    }
+
+    try
+    {
+        console::set_up_console(this); // ClearContext() calls console::clear()
+        m_client->ClearContext();
+
+        m_markdown_source = "_[Context cleared]_\n";
+        m_span_open = false;
+        m_current_origin = console::TextOrigin::normal;
+        m_status_label->SetLabel(wxEmptyString);
+
+        AppendOrigin("Context cleared.\n", console::TextOrigin::system);
+        CloseOpenSpan();
+        RenderHistory();
+    }
+    catch (const std::exception &e)
+    {
+        wxMessageBox(
+            wxString::Format("Failed to clear context: %s", e.what()),
+            "Psittacula", wxOK | wxICON_ERROR, this
+        );
+    }
+}
+
+void DialogueTab::CompressContext()
+{
+    if (m_query_running.load() || g_any_query_running.load())
+    {
+        wxMessageBox(
+            "A query is running; stop it before compressing the context.",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    if (!m_client)
+    {
+        wxMessageBox(
+            "No active model connection in this tab yet; send a message first.",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    if (wxMessageBox(
+            "Compress this dialogue's context?\n\n"
+            "Older history is summarized by the model into a compact summary "
+            "(keeping the last messages in full). This sends a request to the "
+            "model and may take a while - do not interrupt it.",
+            "Compress context", wxYES_NO | wxICON_QUESTION, this
+        ) != wxYES)
+    {
+        return;
+    }
+
+    if (!TryStartQuery([this]() {
+        m_client->CompressContext();
+    }))
+    {
+        return;
+    }
+
+    // Visual separation from the previous exchange; CompressContext()'s own
+    // streaming output ("Compressing context..." / "Interrupted..."/"Error:")
+    // arrives through this TextReceiver on the worker thread. Appending the
+    // separator here - after the worker thread is already running - still
+    // keeps it ahead of the streamed text in the rendered view: the worker's
+    // console output is marshaled back via CallAfter(), which only executes
+    // after the current (GUI-thread) event handler has returned.
+    m_markdown_source << "\n\n---\n";
+}
+
+void DialogueTab::AppendInputLine(const wxString &line)
+{
+    if (line.IsEmpty())
+        return;
+
+    wxString current = m_input->GetValue();
+    if (!current.IsEmpty() && !current.EndsWith("\n"))
+        current << "\n";
+
+    current << line;
+    m_input->SetValue(current);
+
+    // Put the caret at the end so the user can keep typing right away
+    m_input->SetInsertionPointEnd();
+    m_input->SetFocus();
 }
 
 void DialogueTab::OnSendClicked(wxCommandEvent &)
@@ -310,6 +454,16 @@ void DialogueTab::OnStopClicked(wxCommandEvent &)
 {
     if (m_client)
         m_client->CancelRequest();
+}
+
+void DialogueTab::OnClearClicked(wxCommandEvent &)
+{
+    ClearContext();
+}
+
+void DialogueTab::OnCompressClicked(wxCommandEvent &)
+{
+    CompressContext();
 }
 
 void DialogueTab::OnInputKeyDown(wxKeyEvent &event)
@@ -328,7 +482,6 @@ void DialogueTab::SendCurrentInput()
     if (text.IsEmpty())
         return;
 
-    m_markdown_source << "\n\n---\n";
     if (m_query_running.load() || g_any_query_running.load())
     {
         wxMessageBox(
@@ -343,6 +496,7 @@ void DialogueTab::SendCurrentInput()
     if (!m_client)
         return;
 
+    m_markdown_source << "\n\n---\n";
     AppendOrigin(EscapeForMarkdown(text).ToStdString(), console::TextOrigin::normal);
     CloseOpenSpan();
     // Visual separation so the user's message stands out from the
@@ -357,21 +511,42 @@ void DialogueTab::SendCurrentInput()
 
 void DialogueTab::TrySend(const std::string &message)
 {
+    TryStartQuery([this, message]() {
+        m_client->SendUserMessage(message);
+    });
+}
+
+/// Starts 'action' on a worker thread, if no query is already running
+/// (in this tab, or - due to the single console:: receiver - in any other
+/// dialogue tab). Returns false without side effects otherwise.
+bool DialogueTab::TryStartQuery(const std::function<void()> &action)
+{
+    if (m_query_running.load() || g_any_query_running.load())
+    {
+        wxMessageBox(
+            "A query is already running (in this tab or another dialogue tab). "
+            "Press Stop or wait for it to finish first.",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return false;
+    }
+
     g_any_query_running.store(true);
     m_query_running.store(true);
 
     console::set_up_console(this);
     SetInputEnabled(false);
 
-    m_query_thread = std::thread(&DialogueTab::QueryWorker, this, message);
+    m_query_thread = std::thread(&DialogueTab::QueryWorker, this, action);
+    return true;
 }
 
-void DialogueTab::QueryWorker(std::string message)
+void DialogueTab::QueryWorker(const std::function<void()> &action)
 {
     wxString error_message;
     try
     {
-        m_client->SendUserMessage(message);
+        action();
     }
     catch (const std::exception &e)
     {

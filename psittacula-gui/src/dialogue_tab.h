@@ -8,6 +8,7 @@
 #include <wx/string.h>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -94,6 +95,31 @@ namespace gui {
 
             bool IsReasoningVisible() const { return m_show_reasoning; }
 
+            /// Called (by MainFrame) whenever this tab connects a model
+            /// (explicitly via SetModelFile(), or lazily on first send), so
+            /// the Models tree can badge the active connection file with a
+            /// check mark. The callback is cleared in the destructor.
+            void SetModelChangedCallback(const std::function<void()> &callback);
+
+            /// Appends the given line to this tab's message input (on its
+            /// own line when the input already has content) and focuses the
+            /// input. Used by e.g. the Project tree's right-click "Read"
+            /// action, which drops a "Read <path>" line for the user to
+            /// review and send.
+            void AppendInputLine(const wxString &line);
+
+            /// Clears this tab's conversation context (the dialogue body
+            /// keeps only its system message, like psittacula-tui's "/clear"),
+            /// resetting the history view and status line. Refuses while a
+            /// query is running in this tab.
+            void ClearContext();
+
+            /// Compresses this tab's context: an LLM summarization request
+            /// replaces the older history with a compact summary (like
+            /// psittacula-tui's "/compress"; see AiClient::CompressContext()).
+            /// Refuses while a query is running in this tab.
+            void CompressContext();
+
             // console::TextReceiver
             void WriteLine(const std::string &message, console::TextOrigin origin = console::TextOrigin::normal) override;
             void Write(const std::string &message, console::TextOrigin origin = console::TextOrigin::normal) override;
@@ -108,6 +134,8 @@ namespace gui {
 
             void OnSendClicked(wxCommandEvent &event);
             void OnStopClicked(wxCommandEvent &event);
+            void OnClearClicked(wxCommandEvent &event);
+            void OnCompressClicked(wxCommandEvent &event);
             void OnInputKeyDown(wxKeyEvent &event);
 
             // Picks up the first available model connection on first use
@@ -119,12 +147,14 @@ namespace gui {
             void ConnectModel(const wxString &model_file_path);
 
             void SendCurrentInput();
-            // Starts a query on a worker thread, if none is already running
-            // (in this tab, or - due to the single console:: receiver - in
-            // any other dialogue tab)
             void TrySend(const std::string &message);
-            // Runs on the worker thread
-            void QueryWorker(std::string message);
+            // Starts 'action' on a worker thread, if no query is already
+            // running (in this tab, or - due to the single console::
+            // receiver - in any other dialogue tab)
+            bool TryStartQuery(const std::function<void()> &action);
+            // Runs on the worker thread; 'action' is an AiClient call such
+            // as SendUserMessage(), ClearContext() or CompressContext()
+            void QueryWorker(const std::function<void()> &action);
             // Runs on the GUI thread (via CallAfter), once the worker is done
             void OnQueryFinished(const wxString &error_message);
 
@@ -156,10 +186,14 @@ namespace gui {
 
             void SetInputEnabled(bool enabled);
 
+            void NotifyModelChanged();
+
             wxHtmlWindow *m_history = nullptr;
             wxTextCtrl *m_input = nullptr;
             wxButton *m_send_button = nullptr;
             wxButton *m_stop_button = nullptr;
+            wxButton *m_clear_button = nullptr;
+            wxButton *m_compress_button = nullptr;
             wxStaticText *m_status_label = nullptr;
 
             std::unique_ptr<AiClient> m_client;
@@ -178,6 +212,12 @@ namespace gui {
 
             std::thread m_query_thread;
             std::atomic<bool> m_query_running{false};
+
+            // Invoked whenever the connected model changes (see
+            // NotifyModelChanged()); owned by MainFrame, cleared in the
+            // destructor, guarded by m_callback_destroying.
+            std::function<void()> m_model_changed_callback;
+            bool m_callback_destroying = false;
     };
 
 } // namespace gui
