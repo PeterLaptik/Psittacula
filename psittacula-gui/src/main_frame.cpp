@@ -1,6 +1,7 @@
 #include "main_frame.h"
 #include "working_dir.h"
 #include "dialogue_tab.h"
+#include "file_editor_tab.h"
 
 #include <wx/menu.h>
 #include <wx/msgdlg.h>
@@ -15,6 +16,9 @@
 #include <fstream>
 #include <filesystem>
 #include <system_error>
+#include <algorithm>
+
+#include <wx/filename.h>
 
 namespace gui {
 
@@ -109,6 +113,17 @@ wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_TOOL(ID_ExportDialogue, MainFrame::OnExportDialogue)
     EVT_TOOL(ID_ToggleReasoning, MainFrame::OnToggleReasoning)
     EVT_TREE_SEL_CHANGED(wxID_ANY, MainFrame::OnTreeSelectionChanged)
+    // Note: no class-wide EVT_TREE_ITEM_ACTIVATED here - the editor-opening
+    // activation belongs to the Rules tree only, and it is bound per instance
+    // in CreateSidebar(); a table-wide binding would also catch double-clicks
+    // in the Project/Models trees and feed foreign tree items to
+    // OnRulesTreeDoubleClicked().
+    EVT_MENU(ID_CloseTab, MainFrame::OnCloseTab)
+    EVT_MENU_RANGE(ID_WindowTabBase, ID_WindowTabBase + 64, MainFrame::OnWindowMenuTab)
+    // wxAUI's own "x" on the active tab: intercepted in
+    // OnDialogueTabClosing(), which always vetoes and runs the shared
+    // CloseTabByIndex() flow instead
+    EVT_AUINOTEBOOK_PAGE_CLOSE(wxID_ANY, MainFrame::OnDialogueTabClosing)
     EVT_AUINOTEBOOK_PAGE_CHANGED(wxID_ANY, MainFrame::OnDialogueTabChanged)
 wxEND_EVENT_TABLE()
 
@@ -143,12 +158,21 @@ void MainFrame::CreateMenuBar()
     wxMenu *menu_model = new wxMenu();
     menu_model->Append(ID_CreateModel, "&Create...", "Create a new model connection file");
 
+    wxMenu *menu_window = new wxMenu();
+    // Populated by RebuildWindowMenu() right after the layout (and after
+    // every tab open/close) with one entry per open tab; this same menu
+    // also gets the standard "Close tab" entry.
+    menu_window->Append(ID_CloseTab, "&Close tab",
+        "Close the active dialogue/editor tab (will offer to save unsaved editor edits)");
+    menu_window->AppendSeparator();
+
     wxMenu *menu_help = new wxMenu();
     menu_help->Append(wxID_ABOUT);
 
     wxMenuBar *menu_bar = new wxMenuBar();
     menu_bar->Append(menu_file, "&File");
     menu_bar->Append(menu_model, "&Model");
+    menu_bar->Append(menu_window, "&Window");
     menu_bar->Append(menu_help, "&Help");
 
     SetMenuBar(menu_bar);
@@ -225,6 +249,7 @@ void MainFrame::CreateLayout()
     DialogueTab *first_tab = new DialogueTab(m_dialogue_notebook, "Dialogue 1");
     first_tab->SetModelChangedCallback([this]() { RefreshTreeMarks(); });
     m_dialogue_notebook->AddPage(first_tab, first_tab->GetTabTitle(), true);
+    RebuildWindowMenu();
 
     // wxAUI panes: left = sidebar (Project / Models / Rules tabs), center = dialogue tabs
     wxAuiPaneInfo pane_left;
@@ -282,6 +307,7 @@ wxWindow* MainFrame::CreateSidebar()
         wxString::FromUTF8(working_dir.GetSettingsDir())
     );
     m_settings_tree->Bind(wxEVT_TREE_ITEM_RIGHT_CLICK, &MainFrame::OnRulesTreeContextMenu, this);
+    m_settings_tree->Bind(wxEVT_TREE_ITEM_ACTIVATED, &MainFrame::OnRulesTreeDoubleClicked, this);
     m_sidebar_notebook->AddPage(m_settings_tree, "Rules");
 
     return m_sidebar_notebook;
@@ -289,6 +315,35 @@ wxWindow* MainFrame::CreateSidebar()
 
 void MainFrame::OnClose(wxCloseEvent &event)
 {
+    // Unsaved editor buffers: offer to save before the window goes away
+    if (HasDirtyEditorTabs())
+    {
+        // The prompt must not appear while already going down this path
+        // from a previous confirmation (e.g. Exit menu -> Close(true) ->
+        // OnClose again - only one OnClose runs per real close; this guard
+        // is mostly documentation of intent).
+        if (!m_closing_confirmed)
+        {
+            const int answer = wxMessageBox(
+                "One or more editor tabs contain unsaved changes.\n"
+                "Save them before exiting?",
+                "Unsaved changes", wxYES_NO | wxCANCEL | wxICON_QUESTION, this
+            );
+            if (answer == wxCANCEL)
+            {
+                event.Veto();
+                return;
+            }
+            if (answer == wxYES && !SaveAllDirtyEditorTabs())
+            {
+                event.Veto();
+                return;
+            }
+        }
+
+        m_closing_confirmed = true;
+    }
+
     m_aui_manager.UnInit();
     event.Skip();
 }
@@ -307,6 +362,7 @@ void MainFrame::OnNewDialogue(wxCommandEvent &)
     // GetTabTitle() = base label, plus the connected model's name once the
     // tab connects (currently only later, via lazy first-send / Set model)
     m_dialogue_notebook->AddPage(tab, tab->GetTabTitle(), true);
+    RebuildWindowMenu();
 }
 
 void MainFrame::OnAbout(wxCommandEvent &)
@@ -628,15 +684,22 @@ void MainFrame::RefreshTreeMarks()
     if (!m_models_tree || !m_dialogue_notebook)
         return;
 
+    DialogueTab *tab = GetActiveDialogueTab();
+    const bool any_dialogue_tabs = m_dialogue_notebook->GetPageCount() > 0;
+
     // The model check mark goes to the connection file of the *active* tab
     // only: the real model state lives in the tabs, so closing/removing a
-    // tab naturally drops its mark too.
-    std::vector<wxString> marked;
-    DialogueTab *tab = GetActiveDialogueTab();
-    if (tab && !tab->GetModelFilePath().IsEmpty())
-        marked.push_back(tab->GetModelFilePath());
+    // tab naturally drops its mark too. When an editor tab is in front
+    // (dialogue tabs still exist behind it) the badges are left untouched -
+    // they keep describing the last active dialogue.
+    if (tab || !any_dialogue_tabs)
+    {
+        std::vector<wxString> marked;
+        if (tab && !tab->GetModelFilePath().IsEmpty())
+            marked.push_back(tab->GetModelFilePath());
 
-    m_models_tree->SetMarkedPaths(marked);
+        m_models_tree->SetMarkedPaths(marked);
+    }
 
     if (!m_settings_tree)
         return;
@@ -650,10 +713,11 @@ void MainFrame::RefreshTreeMarks()
     // the query settles; cheap equal-content runs are filtered by cache.
     if (!tab)
     {
-        // No dialogue tabs at all (e.g. the last one was just closed): drop
-        // the stale rule badge and re-sync the cache; otherwise the mark of
-        // the closed tab would linger on the tree.
-        if (!m_last_rules_cache.empty())
+        // No DialogueTab is active: either an editor tab is in front
+        // (dialogue tabs still exist - keep the current badges) or every
+        // tab is closed (drop the stale rule badge and re-sync the cache;
+        // otherwise the mark of the closed tab would linger on the tree).
+        if (!any_dialogue_tabs && !m_last_rules_cache.empty())
         {
             m_last_rules_cache.clear();
             m_settings_tree->SetMarkedPaths({});
@@ -671,6 +735,197 @@ void MainFrame::RefreshTreeMarks()
     m_last_rules_cache = rules;
     m_settings_tree->SetMarkedPaths(FindMatchingRuleFiles(
         wxString::FromUTF8(WorkingDir::GetInstance().GetSettingsDir()), rules));
+}
+
+bool MainFrame::CloseTabByIndex(int index)
+{
+    if (!m_dialogue_notebook || index < 0 ||
+        index >= static_cast<int>(m_dialogue_notebook->GetPageCount()))
+        return false;
+
+    wxWindow *page = m_dialogue_notebook->GetPage(static_cast<size_t>(index));
+
+    // An editor tab with unsaved edits: offer to save first
+    if (auto *editor = dynamic_cast<FileEditorTab *>(page); editor && editor->IsModified())
+    {
+        wxFileName fn(editor->GetFilePath());
+        const int answer = wxMessageBox(
+            wxString::Format(
+                "The file '%s' has unsaved changes.\n\nSave before closing?",
+                fn.GetFullName()),
+            "Unsaved changes", wxYES_NO | wxCANCEL | wxICON_QUESTION, this
+        );
+
+        if (answer == wxCANCEL)
+            return false; // abort the close (and a queued tab-close chain)
+
+        if (answer == wxYES && !editor->Save())
+            return false; // save failed: leave the tab open
+    }
+
+    m_dialogue_notebook->RemovePage(static_cast<size_t>(index));
+
+    // The page is now parentless; destroy it deferred (it may still be
+    // inside event handling)
+    page->Destroy();
+
+    if (m_dialogue_notebook->GetPageCount() > 0)
+    {
+        const int previous =
+            std::min(index, static_cast<int>(m_dialogue_notebook->GetPageCount()) - 1);
+        m_dialogue_notebook->SetSelection(previous);
+    }
+
+    RebuildWindowMenu();
+    return true;
+}
+
+void MainFrame::OnDialogueTabClosing(wxAuiNotebookEvent &event)
+{
+    // wxAUI's own "x" on the active tab: run the shared close flow here and
+    // veto regardless of the outcome, so wxAUI's default (immediate) page
+    // removal never races the undo-survivable close above.
+    CloseTabByIndex(event.GetSelection());
+    event.Veto();
+}
+
+void MainFrame::OnCloseTab(wxCommandEvent &)
+{
+    if (!m_dialogue_notebook)
+        return;
+
+    const int selection = m_dialogue_notebook->GetSelection();
+    if (selection != wxNOT_FOUND)
+        CloseTabByIndex(selection);
+}
+
+void MainFrame::RebuildWindowMenu()
+{
+    wxMenuBar *menu_bar = GetMenuBar();
+    if (!menu_bar)
+        return;
+
+    const int pos = menu_bar->FindMenu("&Window");
+    if (pos == wxNOT_FOUND)
+        return;
+
+    wxMenu *window_menu = menu_bar->GetMenu(pos);
+
+    // Detach and drop everything after the leading "Close tab" + separator
+    while (window_menu->GetMenuItemCount() > 2)
+    {
+        wxMenuItem *item = window_menu->FindItemByPosition(
+            window_menu->GetMenuItemCount() - 1);
+        window_menu->Remove(item); // plain Remove (not Delete): ids are reused
+    }
+
+    if (!m_dialogue_notebook)
+        return;
+
+    for (size_t i = 0; i < m_dialogue_notebook->GetPageCount(); ++i)
+    {
+        // The entry id encodes the page index (OnWindowMenuTab decodes it).
+        // Ids are reused by design: Remove() (not Delete()) keeps no stale
+        // handler state around.
+        window_menu->Append(
+            ID_WindowTabBase + static_cast<int>(i),
+            wxString::Format("&%d %s", static_cast<int>(i) + 1,
+                m_dialogue_notebook->GetPageText(i)),
+            "Activates this tab");
+    }
+}
+
+void MainFrame::OnWindowMenuTab(wxCommandEvent &event)
+{
+    if (!m_dialogue_notebook)
+        return;
+
+    const int index = event.GetId() - ID_WindowTabBase;
+    if (index >= 0 && index < static_cast<int>(m_dialogue_notebook->GetPageCount()))
+        m_dialogue_notebook->SetSelection(index);
+}
+
+bool MainFrame::HasDirtyEditorTabs() const
+{
+    if (!m_dialogue_notebook)
+        return false;
+
+    for (size_t i = 0; i < m_dialogue_notebook->GetPageCount(); ++i)
+    {
+        auto *editor = dynamic_cast<FileEditorTab *>(m_dialogue_notebook->GetPage(i));
+        if (editor && editor->IsModified())
+            return true;
+    }
+    return false;
+}
+
+bool MainFrame::SaveAllDirtyEditorTabs()
+{
+    if (!m_dialogue_notebook)
+        return true;
+
+    bool all_saved = true;
+    for (size_t i = 0; i < m_dialogue_notebook->GetPageCount(); ++i)
+    {
+        auto *editor = dynamic_cast<FileEditorTab *>(m_dialogue_notebook->GetPage(i));
+        if (editor && editor->IsModified() && !editor->Save())
+            all_saved = false; // keep going: save as much as possible
+    }
+    return all_saved;
+}
+
+void MainFrame::RefreshEditorTabsFromDisk()
+{
+    if (!m_dialogue_notebook)
+        return;
+
+    for (size_t i = 0; i < m_dialogue_notebook->GetPageCount(); ++i)
+    {
+        auto *editor = dynamic_cast<FileEditorTab *>(m_dialogue_notebook->GetPage(i));
+        if (editor)
+            editor->ReloadFromDiskIfClean();
+    }
+}
+
+FileEditorTab* MainFrame::FindEditorTab(const wxString &file_path) const
+{
+    if (!m_dialogue_notebook)
+        return nullptr;
+
+    for (size_t i = 0; i < m_dialogue_notebook->GetPageCount(); ++i)
+    {
+        auto *editor = dynamic_cast<FileEditorTab *>(
+            m_dialogue_notebook->GetPage(i));
+        if (editor && editor->GetFilePath() == file_path)
+            return editor;
+    }
+    return nullptr;
+}
+
+void MainFrame::OpenEditorTab(const wxString &file_path)
+{
+    if (!m_dialogue_notebook)
+        return;
+
+    // Re-activate an already-open editor for the same file...
+    if (FileEditorTab *existing = FindEditorTab(file_path))
+    {
+        const int index = m_dialogue_notebook->GetPageIndex(existing);
+        if (index != wxNOT_FOUND)
+            m_dialogue_notebook->SetSelection(index);
+        return;
+    }
+
+    // ...or create a new one (the tab caption is the file name, possibly
+    // with the "*" dirty marker; see FileEditorTab::GetTabTitle())
+    FileEditorTab *editor = new FileEditorTab(m_dialogue_notebook, file_path);
+    if (m_dialogue_notebook->AddPage(editor, editor->GetTabTitle(), true) == false)
+    {
+        editor->Destroy();
+        return;
+    }
+
+    RebuildWindowMenu();
 }
 
 void MainFrame::OnRulesTreeContextMenu(wxTreeEvent &event)
@@ -709,6 +964,28 @@ void MainFrame::OnSetRule(wxCommandEvent &)
     }
 
     tab->SetRuleFile(m_context_menu_rule_path);
+}
+
+void MainFrame::OnRulesTreeDoubleClicked(wxTreeEvent &event)
+{
+    wxTreeItemId item = event.GetItem();
+    if (!item.IsOk())
+        return;
+
+    // Only file activations open the editor; double-clicking a folder just
+    // toggles its expansion (default tree behavior via event.Skip()).
+    if (m_settings_tree->IsItemDir(item))
+    {
+        event.Skip();
+        return;
+    }
+
+    const wxString path = m_settings_tree->GetItemPath(item);
+    if (path.IsEmpty())
+        return;
+
+    OpenEditorTab(path);
+    event.Skip();
 }
 
 void MainFrame::OnOpenDialogue(wxCommandEvent &)
@@ -799,9 +1076,18 @@ void MainFrame::OnDialogueTabChanged(wxAuiNotebookEvent &event)
 {
     event.Skip();
 
+    // Unmodified editor tabs may have been changed on disk elsewhere (e.g.
+    // by the agent's own file tools) - pick the fresh bytes up on switch.
+    RefreshEditorTabsFromDisk();
+
     DialogueTab *tab = GetActiveDialogueTab();
     if (tab && m_tool_bar)
         m_tool_bar->ToggleTool(ID_ToggleReasoning, tab->IsReasoningVisible());
+
+    // Rule files may have changed while an editor tab was in front (saved
+    // by this GUI or edited outside): drop the content cache so the Rules
+    // mark below re-scans the files instead of trusting stale comparisons.
+    m_last_rules_cache.clear();
 
     // The check marks in the Models / Rules trees follow the active tab as
     // well

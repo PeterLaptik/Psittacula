@@ -48,6 +48,11 @@ namespace gui {
             void OnAbout(wxCommandEvent &event);
             void OnTreeSelectionChanged(wxTreeEvent &event);
 
+            // Rules tree: double-click on a rule file opens it in a
+            // separate editor tab in the dialogue notebook (where it can
+            // be edited and saved, see FileEditorTab).
+            void OnRulesTreeDoubleClicked(wxTreeEvent &event);
+
             // Models tree: right-click context menu offering "Set model",
             // which connects the currently active dialogue tab's AiClient
             // to the clicked model connection file.
@@ -94,6 +99,16 @@ namespace gui {
             // visibility flag independently).
             void OnDialogueTabChanged(wxAuiNotebookEvent &event);
 
+            // Window menu: one of its per-tab entries was selected - select
+            // the matching notebook page (the entry id encodes the page
+            // index, see RebuildWindowMenu() / ID_WindowTabBase).
+            void OnWindowMenuTab(wxCommandEvent &event);
+
+            // Window menu: "Close tab" - closes the active dialogue/editor
+            // page; an editor tab with unsaved edits is offered to be saved
+            // first (Yes / No-discard / Cancel).
+            void OnCloseTab(wxCommandEvent &event);
+
             // Returns the DialogueTab in the currently selected dialogue
             // tab, or nullptr if there is none (e.g. no tabs open).
             class DialogueTab* GetActiveDialogueTab() const;
@@ -105,6 +120,45 @@ namespace gui {
             // every tab's state-changed callback; skipped while that tab
             // has a query running (mid-stream rules readings vary).
             void RefreshTreeMarks();
+
+            // Returns the editor tab currently editing the given file, or
+            // nullptr if there is none (used to re-activate an already
+            // open editor instead of opening a second one).
+            class FileEditorTab* FindEditorTab(const wxString &file_path) const;
+
+            // Opens (or re-activates) an editor tab for the given file.
+            void OpenEditorTab(const wxString &file_path);
+
+            // Iterates all editor tabs: refreshes an unmodified one from
+            // disk (its file may have changed elsewhere).
+            void RefreshEditorTabsFromDisk();
+
+            // Shared close flow for both close affordances (Window menu's
+            // "Close tab" - OnCloseTab() - and wxAUI's own tab "x" -
+            // OnDialogueTabClosing()): saves a dirty editor on request,
+            // removes the page (deferred-destroyed), re-selects a neighbor
+            // and rebuilds the Window menu. False only when the user
+            // aborted (or a save failed) and the page stays.
+            bool CloseTabByIndex(int index);
+
+            // wxAUI's own per-tab close ("x") handler: always runs the
+            // shared CloseTabByIndex() flow and vetoes, so wxAUI's default
+            // immediate page removal never happens behind our back.
+            void OnDialogueTabClosing(wxAuiNotebookEvent &event);
+
+            // True when at least one open editor tab has unsaved edits.
+            bool HasDirtyEditorTabs() const;
+
+            // Window menu: rebuilt whenever a dialogue/editor tab opens or
+            // closes - one entry per open tab ("1 Dialogue 2",
+            // "2 default.txt *" - the same caption the tab itself shows),
+            // activating the tab it lists. Entries carry page indexes as
+            // ids (base ID_WindowTabBase).
+            void RebuildWindowMenu();
+
+            // Saves all dirty editor tabs (no prompt each); false when at
+            // least one save failed (e.g. denied file access).
+            bool SaveAllDirtyEditorTabs();
 
             // Path of the rule file last right-clicked in the Rules tree
             // (set by OnRulesTreeContextMenu(), consumed by OnSetRule()).
@@ -133,6 +187,15 @@ namespace gui {
 
             int m_dialogue_counter = 0;
 
+            // Guard for the "save unsaved editor tabs?" prompt in OnClose():
+            // true once the user has already answered it for this close
+            // attempt, so the question is not re-raised by a nested close.
+            bool m_closing_confirmed = false;
+
+            // Extra menu ids for the Window menu's per-tab entries (the
+            // entry with id = base + page index activates that page).
+            static const int ID_WindowTabBase = wxID_HIGHEST + 1000;
+
             wxDECLARE_EVENT_TABLE();
     };
 
@@ -148,7 +211,8 @@ namespace gui {
         ID_ToggleReasoning,
         ID_ChooseProjectDir,
         ID_ReadFile,
-        ID_CreateModel
+        ID_CreateModel,
+        ID_CloseTab
     };
 
 } // namespace gui
