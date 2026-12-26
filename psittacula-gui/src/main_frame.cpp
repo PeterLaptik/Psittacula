@@ -489,29 +489,33 @@ void MainFrame::OnCreateModel(wxCommandEvent &)
         return;
     }
 
-    // Same key = value layout the TUI wizard (and Model::FromFile) expect
+    // Same key = value layout the TUI wizard (and Model::FromFile) expect.
+    // Values (name/host/...) are written as UTF-8: Model::FromFile() reads
+    // the file as opaque bytes and passes them straight into the JSON
+    // request body, which is UTF-8 - plain ToStdString() would emit ANSI
+    // (CP1251) bytes and corrupt e.g. a Cyrillic model name.
     out << "# Model name\n";
-    out << "name=" << model_name_v.ToStdString() << "\n\n";
+    out << "name=" << model_name_v.ToStdString(wxConvUTF8) << "\n\n";
 
     out << "# Host\n";
     out << "# The value will be concatenated with the chat completion endpoint for requests\n";
-    out << "host=" << host_v.ToStdString() << "\n\n";
+    out << "host=" << host_v.ToStdString(wxConvUTF8) << "\n\n";
 
     out << "# Chat completion endpoint (optional)\n";
     if (!chat_endpoint_v.IsEmpty())
-        out << "chat_endpoint=" << chat_endpoint_v.ToStdString() << "\n\n";
+        out << "chat_endpoint=" << chat_endpoint_v.ToStdString(wxConvUTF8) << "\n\n";
     else
         out << "# chat_endpoint=/v1/chat/completions\n\n";
 
     out << "# Context size: maximum context length for the model (optional)\n";
     if (!context_size_v.IsEmpty())
-        out << "context_size=" << context_size_v.ToStdString() << "\n";
+        out << "context_size=" << context_size_v.ToStdString(wxConvUTF8) << "\n";
     else
         out << "# context_size=\n";
 
     out << "# Bearer key comes from the environment only; it is never stored in this file.\n";
     if (!api_key_env_v.IsEmpty())
-        out << "api_key_env=" << api_key_env_v.ToStdString() << "\n";
+        out << "api_key_env=" << api_key_env_v.ToStdString(wxConvUTF8) << "\n";
     else
         out << "# api_key_env=MY_API_KEY\n";
     out.close();

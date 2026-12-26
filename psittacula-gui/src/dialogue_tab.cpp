@@ -169,21 +169,21 @@ void DialogueTab::ConnectModel(const wxString &model_file_path)
         NotifyModelChanged(); // MainFrame re-badges the Models tree
 
         AppendOrigin(
-            wxString::Format("Connected model: **%s** (`%s`)\n", model.GetName(), model.GetHost()).ToStdString(),
+            wxString::Format("Connected model: **%s** (`%s`)\n", model.GetName(), model.GetHost()).ToStdString(wxConvUTF8),
             console::TextOrigin::system
         );
     }
     catch (const std::exception &e)
     {
         AppendOrigin(
-            wxString::Format("Failed to load model connection '%s': %s\n", model_file_path, e.what()).ToStdString(),
+            wxString::Format("Failed to load model connection '%s': %s\n", model_file_path, e.what()).ToStdString(wxConvUTF8),
             console::TextOrigin::error
         );
     }
     catch (...)
     {
         AppendOrigin(
-            wxString::Format("Failed to load model connection '%s': unknown error\n", model_file_path).ToStdString(),
+            wxString::Format("Failed to load model connection '%s': unknown error\n", model_file_path).ToStdString(wxConvUTF8),
             console::TextOrigin::error
         );
     }
@@ -245,7 +245,7 @@ void DialogueTab::OpenDialogueFile(const wxString &file_path)
         console::set_up_console(nullptr);
 
     AppendOrigin(
-        wxString::Format("Dialogue restored from: %s\n", file_path).ToStdString(),
+        wxString::Format("Dialogue restored from: %s\n", file_path).ToStdString(wxConvUTF8),
         console::TextOrigin::system
     );
     CloseOpenSpan();
@@ -279,7 +279,7 @@ void DialogueTab::SaveDialogueFile(const wxString &file_path)
     out.close();
 
     AppendOrigin(
-        wxString::Format("Dialogue saved to: %s\n", file_path).ToStdString(),
+        wxString::Format("Dialogue saved to: %s\n", file_path).ToStdString(wxConvUTF8),
         console::TextOrigin::system
     );
     CloseOpenSpan();
@@ -302,7 +302,7 @@ void DialogueTab::ExportDialogueFile(const wxString &file_path)
     out.close();
 
     AppendOrigin(
-        wxString::Format("Dialogue exported to: %s\n", file_path).ToStdString(),
+        wxString::Format("Dialogue exported to: %s\n", file_path).ToStdString(wxConvUTF8),
         console::TextOrigin::system
     );
     CloseOpenSpan();
@@ -496,8 +496,16 @@ void DialogueTab::SendCurrentInput()
     if (!m_client)
         return;
 
+    // The engine (AiClient -> DialogueBody/utf8::Sanitize/JSON/HTTP) and this
+    // class's own display path (AppendOrigin -> FromUTF8) both expect UTF-8
+    // bytes. Plain ToStdString() converts with the current locale encoding
+    // (wxConvLibc: the ANSI code page, e.g. CP1251 on a Russian Windows),
+    // which mangles any non-ASCII message the user typed - so every
+    // conversion carrying message/system text must explicitly use UTF-8
+    // (file *paths* below keep plain ToStdString(), since the C++ runtime's
+    // narrow file APIs expect exactly that encoding on Windows).
     m_markdown_source << "\n\n---\n";
-    AppendOrigin(EscapeForMarkdown(text).ToStdString(), console::TextOrigin::normal);
+    AppendOrigin(EscapeForMarkdown(text).ToStdString(wxConvUTF8), console::TextOrigin::normal);
     CloseOpenSpan();
     // Visual separation so the user's message stands out from the
     // model's reply that follows
@@ -506,7 +514,7 @@ void DialogueTab::SendCurrentInput()
 
     m_input->Clear();
 
-    TrySend(text.ToStdString());
+    TrySend(text.ToStdString(wxConvUTF8));
 }
 
 void DialogueTab::TrySend(const std::string &message)
