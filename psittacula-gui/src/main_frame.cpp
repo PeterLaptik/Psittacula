@@ -12,6 +12,7 @@
 #include <wx/gbsizer.h>
 #include <wx/textctrl.h>
 #include <wx/stattext.h>
+#include <wx/checkbox.h>
 
 #include <fstream>
 #include <filesystem>
@@ -104,6 +105,7 @@ wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_MENU(ID_NewDialogue, MainFrame::OnNewDialogue)
     EVT_MENU(ID_SetModel, MainFrame::OnSetModel)
     EVT_MENU(ID_SetRule, MainFrame::OnSetRule)
+    EVT_MENU(ID_CreateRule, MainFrame::OnCreateRule)
     EVT_MENU(ID_ChooseProjectDir, MainFrame::OnChooseProjectDir)
     EVT_MENU(ID_ReadFile, MainFrame::OnReadFile)
     EVT_MENU(ID_CreateModel, MainFrame::OnCreateModel)
@@ -158,6 +160,11 @@ void MainFrame::CreateMenuBar()
     wxMenu *menu_model = new wxMenu();
     menu_model->Append(ID_CreateModel, "&Create...", "Create a new model connection file");
 
+    // Same "Create rule" dialog as the Rules tree's root context menu
+    // (shared ID_CreateRule handler: OnCreateRule)
+    wxMenu *menu_rules = new wxMenu();
+    menu_rules->Append(ID_CreateRule, "&Create...", "Create a new rule file in the settings directory");
+
     wxMenu *menu_window = new wxMenu();
     // Populated by RebuildWindowMenu() right after the layout (and after
     // every tab open/close) with one entry per open tab; this same menu
@@ -172,6 +179,7 @@ void MainFrame::CreateMenuBar()
     wxMenuBar *menu_bar = new wxMenuBar();
     menu_bar->Append(menu_file, "&File");
     menu_bar->Append(menu_model, "&Model");
+    menu_bar->Append(menu_rules, "&Rules");
     menu_bar->Append(menu_window, "&Window");
     menu_bar->Append(menu_help, "&Help");
 
@@ -811,12 +819,22 @@ void MainFrame::RebuildWindowMenu()
 
     wxMenu *window_menu = menu_bar->GetMenu(pos);
 
-    // Detach and drop everything after the leading "Close tab" + separator
+    // Delete (not Remove) the trailing per-tab entries: Delete destroys the
+    // menu-owned wxMenuItem and frees its label/help strings; Remove would
+    // only unparent the items and leak them (the leak shows up in debug
+    // builds after the first Window-menu rebuild, e.g. after opening a rule
+    // editor tab). Deleting is safe for these entries: the activation
+    // handler lives in the frame's event table (EVT_MENU_RANGE on
+    // ID_WindowTabBase), not inside the items themselves, and only
+    // entries appended by the previous rebuild (below the leading
+    // "Close tab" + separator) reach this loop.
     while (window_menu->GetMenuItemCount() > 2)
     {
         wxMenuItem *item = window_menu->FindItemByPosition(
             window_menu->GetMenuItemCount() - 1);
-        window_menu->Remove(item); // plain Remove (not Delete): ids are reused
+        if (!item)
+            break;
+        window_menu->Delete(item);
     }
 
     if (!m_dialogue_notebook)
@@ -825,8 +843,9 @@ void MainFrame::RebuildWindowMenu()
     for (size_t i = 0; i < m_dialogue_notebook->GetPageCount(); ++i)
     {
         // The entry id encodes the page index (OnWindowMenuTab decodes it).
-        // Ids are reused by design: Remove() (not Delete()) keeps no stale
-        // handler state around.
+        // Ids are reused by design: the EVT_MENU_RANGE handler is looked up
+        // in the frame's event table at dispatch time, so freshly appended
+        // items with recycled ids work exactly like the previous ones.
         window_menu->Append(
             ID_WindowTabBase + static_cast<int>(i),
             wxString::Format("&%d %s", static_cast<int>(i) + 1,
@@ -931,7 +950,24 @@ void MainFrame::OpenEditorTab(const wxString &file_path)
 void MainFrame::OnRulesTreeContextMenu(wxTreeEvent &event)
 {
     wxTreeItemId item = event.GetItem();
-    if (!item.IsOk() || m_settings_tree->IsItemDir(item))
+    if (!item.IsOk())
+        return;
+
+    // Right-clicking the root (the rules directory itself) offers creating
+    // a new rule file; plain subdirectories get no menu (only the flat
+    // top-level *.txt files are /rules candidates).
+    if (item == m_settings_tree->GetRootItem())
+    {
+        m_settings_tree->SelectItem(item);
+
+        wxMenu menu;
+        menu.Append(ID_CreateRule, "Create rule",
+            "Create a new rule file in the settings directory");
+        m_settings_tree->PopupMenu(&menu);
+        return;
+    }
+
+    if (m_settings_tree->IsItemDir(item))
         return;
 
     wxString path = m_settings_tree->GetItemPath(item);
@@ -964,6 +1000,116 @@ void MainFrame::OnSetRule(wxCommandEvent &)
     }
 
     tab->SetRuleFile(m_context_menu_rule_path);
+}
+
+void MainFrame::OnCreateRule(wxCommandEvent &)
+{
+    // A small modal form; every control is parented to the dialog itself
+    // and laid out by dialog-owned sizers (an intermediate wxPanel trips a
+    // wxASSERT in debug builds - see the comment on OnCreateModel()).
+    wxDialog dialog(this, wxID_ANY, "Create rule file",
+        wxDefaultPosition, wxDefaultSize,
+        wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+
+    wxFlexGridSizer *grid = new wxFlexGridSizer(2, 6, 6);
+    grid->AddGrowableCol(1);
+
+    grid->Add(new wxStaticText(&dialog, wxID_ANY, "File name:"),
+        0, wxALIGN_CENTER_VERTICAL);
+    wxTextCtrl *file_name = new wxTextCtrl(
+        &dialog, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize(320, -1));
+    grid->Add(file_name, 1, wxEXPAND);
+
+    grid->Add(new wxStaticText(&dialog, wxID_ANY, wxEmptyString), 0);
+    grid->Add(new wxStaticText(&dialog, wxID_ANY,
+        "\".txt\" is added automatically; the file starts empty."),
+        0, wxALIGN_CENTER_VERTICAL);
+
+    wxBoxSizer *top = new wxBoxSizer(wxVERTICAL);
+    top->Add(grid, 0, wxEXPAND | wxALL, 12);
+
+    wxCheckBox *open_in_editor = new wxCheckBox(
+        &dialog, wxID_ANY, "Open the new rule in an editor tab");
+    open_in_editor->SetValue(true);
+    top->Add(open_in_editor, 0, wxLEFT | wxRIGHT, 12);
+
+    wxBoxSizer *buttons = dialog.CreateStdDialogButtonSizer(wxOK | wxCANCEL);
+    top->Add(buttons, 0, wxALIGN_RIGHT | wxLEFT | wxRIGHT | wxBOTTOM, 12);
+
+    dialog.SetSizer(top);
+    dialog.Fit();
+
+    if (dialog.ShowModal() != wxID_OK)
+        return;
+
+    // Trim() is a non-const modifier, so work on a mutable copy; sanitize
+    // the name the same way OnCreateModel() does (strip separators and
+    // whitespace, always end in .txt)
+    wxString name = file_name->GetValue();
+    name.Trim(true);
+    name.Trim(false);
+    name.Replace(" ", "_");
+    name.Replace(":", "_");
+    name.Replace("\\", "_");
+    name.Replace("/", "_");
+
+    if (name.IsEmpty())
+    {
+        wxMessageBox(
+            "The file name is required.",
+            "Create rule", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+    if (!name.EndsWith(".txt"))
+        name << ".txt";
+
+    const std::string settings_dir = WorkingDir::GetInstance().GetSettingsDir();
+
+    // A fresh workdir may not have materialized its settings directory yet
+    std::error_code fs_ec;
+    std::filesystem::create_directories(settings_dir, fs_ec);
+
+    // Plain narrow-path convention, with the name UTF-8-encoded exactly as
+    // OnCreateModel() writes its model file names (and the trees decode the
+    // paths back with FromUTF8) - only the file *content* is a separate
+    // concern here, and a new rule file starts empty.
+    const std::string file_path =
+        (std::filesystem::path(settings_dir) / name.ToStdString(wxConvUTF8)).string();
+
+    if (std::filesystem::exists(std::filesystem::path(file_path), fs_ec))
+    {
+        wxMessageBox(
+            wxString::Format("A file already exists:\n%s", file_path),
+            "Create rule", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    {
+        std::ofstream out(file_path,
+            std::ios::out | std::ios::binary | std::ios::trunc);
+        if (!out)
+        {
+            wxMessageBox(
+                wxString::Format("Failed to create file:\n%s", file_path),
+                "Create rule", wxOK | wxICON_ERROR, this
+            );
+            return;
+        }
+        // No content: a new rule starts blank; edit and save it in the
+        // editor tab (the empty file also never matches any active rules
+        // in the Rules-tree check-mark comparison).
+    }
+
+    // Re-root the Rules sidebar tree so the new file shows up immediately
+    if (m_settings_tree)
+        m_settings_tree->SetRootPath(wxString::FromUTF8(settings_dir));
+
+    SetStatusText(wxString::Format("Rule created: %s", wxString::FromUTF8(file_path)));
+
+    if (open_in_editor->GetValue())
+        OpenEditorTab(wxString::FromUTF8(file_path));
 }
 
 void MainFrame::OnRulesTreeDoubleClicked(wxTreeEvent &event)

@@ -65,6 +65,13 @@ namespace gui {
             void OnRulesTreeContextMenu(wxTreeEvent &event);
             void OnSetRule(wxCommandEvent &event);
 
+            // Rules tree root context menu / Model menu: "Create rule"
+            // opens a small form (file name, ".txt" added automatically,
+            // open-in-editor checkbox) and writes a new empty rule file
+            // into the workdir's settings directory - the GUI counterpart
+            // of hand-creating a /rules candidate.
+            void OnCreateRule(wxCommandEvent &event);
+
             // Project tree: right-click on the tree's root (the project
             // folder itself) opens a context menu offering to pick a new
             // project (sandbox) directory.
@@ -212,7 +219,8 @@ namespace gui {
         ID_ChooseProjectDir,
         ID_ReadFile,
         ID_CreateModel,
-        ID_CloseTab
+        ID_CloseTab,
+        ID_CreateRule
     };
 
 } // namespace gui
