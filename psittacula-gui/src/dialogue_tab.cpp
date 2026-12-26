@@ -11,6 +11,7 @@
 #include <wx/stattext.h>
 #include <wx/msgdlg.h>
 #include <wx/thread.h>
+#include <wx/aui/auibook.h>
 
 #include <fstream>
 #include <future>
@@ -40,10 +41,17 @@ namespace {
         return out;
     }
 
+    // UTF-8 bytes of an em dash, joining the base tab label and the connected
+    // model's name in the tab caption ("Dialogue 2 - my-model"). Built via a
+    // FromUTF8 escape (see GetTabTitle()) rather than a literal non-ASCII
+    // character, so the caption does not depend on the source file's or the
+    // compiler's runtime encoding.
+    const char kEmDashUtf8[] = "\xE2\x80\x94";
+
 } // namespace
 
 DialogueTab::DialogueTab(wxWindow *parent, const wxString &label)
-    : wxPanel(parent, wxID_ANY)
+    : wxPanel(parent, wxID_ANY), m_base_label(label)
 {
     BuildUi(label);
 }
@@ -166,7 +174,12 @@ void DialogueTab::ConnectModel(const wxString &model_file_path)
         m_client = std::move(client);
         m_model_file_path = model_file_path;
 
+        // Tab caption ("Dialogue N - <model>"): only set on success, so a
+        // failed re-connect keeps the previous model's name in the title
+        // (the previously connected client/model remain active in that case).
+        m_model_display_name = wxString::FromUTF8(model.GetName());
         NotifyModelChanged(); // MainFrame re-badges the Models tree
+        UpdateNotebookPageTitle(); // new caption into the dialogue notebook
 
         AppendOrigin(
             wxString::Format("Connected model: **%s** (`%s`)\n", model.GetName(), model.GetHost()).ToStdString(wxConvUTF8),
@@ -192,6 +205,39 @@ void DialogueTab::ConnectModel(const wxString &model_file_path)
     RenderHistory();
 }
 
+wxString DialogueTab::GetTabTitle() const
+{
+    if (m_model_display_name.IsEmpty())
+        return m_base_label;
+
+    // "Dialogue N - my-model" (em dash, UTF-8-decoded; see kEmDashUtf8)
+    return m_base_label + wxString::FromUTF8(kEmDashUtf8) + m_model_display_name;
+}
+
+std::string DialogueTab::GetAgentRules() const
+{
+    return m_client ? m_client->GetAgentRules() : std::string();
+}
+
+void DialogueTab::UpdateNotebookPageTitle()
+{
+    // A DialogueTab is created directly on the notebook it lives in, so the
+    // owning wxAuiNotebook is somewhere along the parent chain (wxAUI may
+    // insert intermediate host windows); find it dynamically and push the
+    // caption into the matching page. Cleared out silently if there is no
+    // such notebook (defensive: the tab is usable without a notebook too).
+    for (wxWindow *window = GetParent(); window; window = window->GetParent())
+    {
+        if (auto *notebook = dynamic_cast<wxAuiNotebook *>(window))
+        {
+            const int page = notebook->GetPageIndex(this);
+            if (page != wxNOT_FOUND)
+                notebook->SetPageText(page, GetTabTitle());
+            return;
+        }
+    }
+}
+
 void DialogueTab::SetModelFile(const wxString &model_file_path)
 {
     if (m_query_running.load())
@@ -204,6 +250,61 @@ void DialogueTab::SetModelFile(const wxString &model_file_path)
     }
 
     ConnectModel(model_file_path);
+}
+
+void DialogueTab::SetRuleFile(const wxString &rule_file_path)
+{
+    if (m_query_running.load())
+    {
+        wxMessageBox(
+            "A query is currently running in this tab; stop it before changing rules.",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    if (!m_client)
+    {
+        wxMessageBox(
+            "No active model connection in this tab yet; connect a model first "
+            "(send a message or use the Models tab's \"Set model\").",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    std::ifstream in(rule_file_path.ToStdString(), std::ios::in | std::ios::binary);
+    if (!in)
+    {
+        wxMessageBox(
+            wxString::Format("Failed to open rule file for reading:\n%s", rule_file_path),
+            "Psittacula", wxOK | wxICON_ERROR, this
+        );
+        return;
+    }
+
+    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+
+    // The same engine path as the TUI's /rules command: the file's bytes
+    // replace the system message in the request body (DefaultRuleProvider
+    // feeds a fresh client the very same kind of opaque bytes, so no
+    // conversion happens here either). Not autosaved (matching the TUI:
+    // AiClient::SetAgentRules() does not trigger the dialogue log write) -
+    // the change rides along with the next turn's autosave.
+    console::set_up_console(this);
+    m_client->SetAgentRules(content);
+    if (console::get_current_receiver() == this)
+        console::set_up_console(nullptr);
+
+    NotifyModelChanged(); // MainFrame re-badges the Rules tree
+
+    AppendOrigin(
+        wxString::Format("Agent rules loaded: %s\n", rule_file_path).ToStdString(wxConvUTF8),
+        console::TextOrigin::system
+    );
+    CloseOpenSpan();
+    RenderHistory();
 }
 
 void DialogueTab::OpenDialogueFile(const wxString &file_path)
@@ -243,6 +344,10 @@ void DialogueTab::OpenDialogueFile(const wxString &file_path)
     m_client->RestoreDialogueFrom(content);
     if (console::get_current_receiver() == this)
         console::set_up_console(nullptr);
+
+    // The restored dialogue carries its own system message: the rule file
+    // matching the new agent rules (possibly none) has to be re-derived
+    NotifyModelChanged();
 
     AppendOrigin(
         wxString::Format("Dialogue restored from: %s\n", file_path).ToStdString(wxConvUTF8),
@@ -584,6 +689,11 @@ void DialogueTab::OnQueryFinished(const wxString &error_message)
     RenderHistory();
 
     ReleaseQueryLock();
+
+    // Decorations that skipped mid-query refreshes (the Rules-tree check
+    // mark) catch up now that the client's dialogue state is quiescent
+    NotifyModelChanged();
+
     SetInputEnabled(true);
     m_input->SetFocus();
 }

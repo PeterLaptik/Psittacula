@@ -14,8 +14,84 @@
 
 #include <fstream>
 #include <filesystem>
+#include <system_error>
 
 namespace gui {
+
+namespace {
+
+    // Line-ending / trailing-whitespace-insensitive form of an agent-rules
+    // text: CRLF (and stray CR) become LF and trailing whitespace is
+    // dropped. Needed because the two sources of the "current rules" text
+    // disagree on endings: DefaultRuleProvider reads default.txt in text
+    // mode (CRLF -> LF), while the GUI's own SetRuleFile() reads files in
+    // binary mode and the TUI's raw strings embed the editor's endings.
+    std::string NormalizeRuleText(std::string text)
+    {
+        std::string out;
+        out.reserve(text.size());
+        for (size_t i = 0; i < text.size(); ++i)
+        {
+            if (text[i] == '\r')
+            {
+                if (i + 1 < text.size() && text[i + 1] == '\n')
+                    ++i;
+                out.push_back('\n');
+            }
+            else
+            {
+                out.push_back(text[i]);
+            }
+        }
+
+        while (!out.empty() &&
+               (out.back() == '\n' || out.back() == '\t' || out.back() == ' '))
+            out.pop_back();
+        return out;
+    }
+
+    // Reads a whole file as raw bytes; an empty result also stands for any
+    // read failure (empty rule files simply never match a non-empty
+    // system message).
+    std::string ReadFileBytes(const std::filesystem::path &path)
+    {
+        std::ifstream in(path, std::ios::in | std::ios::binary);
+        if (!in)
+            return {};
+        return std::string(
+            std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+
+    // Rule files (*.txt directly in the settings directory, like the TUI's
+    // /rules listing) whose content matches the given *already normalized*
+    // rules text, as absolute paths - built in the same fs::path().wstring()
+    // form ProjectTreeCtrl uses for its tree item paths, so mark comparison
+    // is exact.
+    std::vector<wxString> FindMatchingRuleFiles(
+        const wxString &settings_dir, const std::string &normalized_rules)
+    {
+        std::vector<wxString> matches;
+        if (normalized_rules.empty() || settings_dir.IsEmpty())
+            return matches;
+
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        for (const auto &entry : fs::directory_iterator(
+                 fs::path(settings_dir.ToStdWstring()),
+                 fs::directory_options::skip_permission_denied, ec))
+        {
+            if (ec)
+                break;
+            if (!entry.is_regular_file(ec) || entry.path().extension() != L".txt")
+                continue;
+
+            if (NormalizeRuleText(ReadFileBytes(entry.path())) == normalized_rules)
+                matches.push_back(wxString(entry.path().wstring()));
+        }
+        return matches;
+    }
+
+} // namespace
 
 wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_CLOSE(MainFrame::OnClose)
@@ -23,6 +99,7 @@ wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_MENU(wxID_ABOUT, MainFrame::OnAbout)
     EVT_MENU(ID_NewDialogue, MainFrame::OnNewDialogue)
     EVT_MENU(ID_SetModel, MainFrame::OnSetModel)
+    EVT_MENU(ID_SetRule, MainFrame::OnSetRule)
     EVT_MENU(ID_ChooseProjectDir, MainFrame::OnChooseProjectDir)
     EVT_MENU(ID_ReadFile, MainFrame::OnReadFile)
     EVT_MENU(ID_CreateModel, MainFrame::OnCreateModel)
@@ -146,8 +223,8 @@ void MainFrame::CreateLayout()
 
     // Start with one empty dialogue tab
     DialogueTab *first_tab = new DialogueTab(m_dialogue_notebook, "Dialogue 1");
-    first_tab->SetModelChangedCallback([this]() { RefreshModelMarks(); });
-    m_dialogue_notebook->AddPage(first_tab, "Dialogue 1", true);
+    first_tab->SetModelChangedCallback([this]() { RefreshTreeMarks(); });
+    m_dialogue_notebook->AddPage(first_tab, first_tab->GetTabTitle(), true);
 
     // wxAUI panes: left = sidebar (Project / Models / Rules tabs), center = dialogue tabs
     wxAuiPaneInfo pane_left;
@@ -198,10 +275,13 @@ wxWindow* MainFrame::CreateSidebar()
     m_sidebar_notebook->AddPage(m_models_tree, "Models");
 
     // "Settings" tab: agent rules / system prompts (Psittacula/settings/*.txt).
+    // Right-clicking a rule file offers a "Set rule" context menu entry
+    // (bound directly on this instance, mirroring the Models tree).
     m_settings_tree = new ProjectTreeCtrl(
         m_sidebar_notebook, wxID_ANY,
         wxString::FromUTF8(working_dir.GetSettingsDir())
     );
+    m_settings_tree->Bind(wxEVT_TREE_ITEM_RIGHT_CLICK, &MainFrame::OnRulesTreeContextMenu, this);
     m_sidebar_notebook->AddPage(m_settings_tree, "Rules");
 
     return m_sidebar_notebook;
@@ -223,8 +303,10 @@ void MainFrame::OnNewDialogue(wxCommandEvent &)
     ++m_dialogue_counter;
     wxString label = wxString::Format("Dialogue %d", m_dialogue_counter + 1);
     DialogueTab *tab = new DialogueTab(m_dialogue_notebook, label);
-    tab->SetModelChangedCallback([this]() { RefreshModelMarks(); });
-    m_dialogue_notebook->AddPage(tab, label, true);
+    tab->SetModelChangedCallback([this]() { RefreshTreeMarks(); });
+    // GetTabTitle() = base label, plus the connected model's name once the
+    // tab connects (currently only later, via lazy first-send / Set model)
+    m_dialogue_notebook->AddPage(tab, tab->GetTabTitle(), true);
 }
 
 void MainFrame::OnAbout(wxCommandEvent &)
@@ -541,20 +623,92 @@ DialogueTab* MainFrame::GetActiveDialogueTab() const
     return dynamic_cast<DialogueTab *>(m_dialogue_notebook->GetPage(selection));
 }
 
-void MainFrame::RefreshModelMarks()
+void MainFrame::RefreshTreeMarks()
 {
     if (!m_models_tree || !m_dialogue_notebook)
         return;
 
-    // The check mark goes to the connection file of the *active* tab only:
-    // the real model state lives in the tabs, so closing/removing a tab
-    // naturally drops its mark too.
+    // The model check mark goes to the connection file of the *active* tab
+    // only: the real model state lives in the tabs, so closing/removing a
+    // tab naturally drops its mark too.
     std::vector<wxString> marked;
     DialogueTab *tab = GetActiveDialogueTab();
     if (tab && !tab->GetModelFilePath().IsEmpty())
         marked.push_back(tab->GetModelFilePath());
 
     m_models_tree->SetMarkedPaths(marked);
+
+    if (!m_settings_tree)
+        return;
+
+    // The rule check mark (checked rule file of the active tab): the file
+    // whose content equals the tab's current agent rules - the badge is
+    // derived from the client's live system message, so it stays truthful
+    // no matter how the rules got there (auto-loaded default, GUI/TUI
+    // selection, restored dialogue). Skipped mid-query (the worker thread
+    // mutates the dialogue body) - OnQueryFinished() re-runs this after
+    // the query settles; cheap equal-content runs are filtered by cache.
+    if (!tab)
+    {
+        // No dialogue tabs at all (e.g. the last one was just closed): drop
+        // the stale rule badge and re-sync the cache; otherwise the mark of
+        // the closed tab would linger on the tree.
+        if (!m_last_rules_cache.empty())
+        {
+            m_last_rules_cache.clear();
+            m_settings_tree->SetMarkedPaths({});
+        }
+        return;
+    }
+
+    if (tab->IsQueryRunning())
+        return;
+
+    const std::string rules = NormalizeRuleText(tab->GetAgentRules());
+    if (rules == m_last_rules_cache)
+        return;
+
+    m_last_rules_cache = rules;
+    m_settings_tree->SetMarkedPaths(FindMatchingRuleFiles(
+        wxString::FromUTF8(WorkingDir::GetInstance().GetSettingsDir()), rules));
+}
+
+void MainFrame::OnRulesTreeContextMenu(wxTreeEvent &event)
+{
+    wxTreeItemId item = event.GetItem();
+    if (!item.IsOk() || m_settings_tree->IsItemDir(item))
+        return;
+
+    wxString path = m_settings_tree->GetItemPath(item);
+    if (path.IsEmpty())
+        return;
+
+    // Select the right-clicked item too, so it is visually obvious which
+    // file the menu (and the status bar) refer to.
+    m_settings_tree->SelectItem(item);
+    m_context_menu_rule_path = path;
+
+    wxMenu menu;
+    menu.Append(ID_SetRule, "Set rule", "Apply this rule file to the active dialogue tab");
+    m_settings_tree->PopupMenu(&menu);
+}
+
+void MainFrame::OnSetRule(wxCommandEvent &)
+{
+    if (m_context_menu_rule_path.IsEmpty())
+        return;
+
+    DialogueTab *tab = GetActiveDialogueTab();
+    if (!tab)
+    {
+        wxMessageBox(
+            "No active dialogue tab. Open a dialogue tab first (Ctrl+T).",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    tab->SetRuleFile(m_context_menu_rule_path);
 }
 
 void MainFrame::OnOpenDialogue(wxCommandEvent &)
@@ -649,8 +803,9 @@ void MainFrame::OnDialogueTabChanged(wxAuiNotebookEvent &event)
     if (tab && m_tool_bar)
         m_tool_bar->ToggleTool(ID_ToggleReasoning, tab->IsReasoningVisible());
 
-    // The check mark in the Models tree follows the active tab as well
-    RefreshModelMarks();
+    // The check marks in the Models / Rules trees follow the active tab as
+    // well
+    RefreshTreeMarks();
 }
 
 } // namespace gui

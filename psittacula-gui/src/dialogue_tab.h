@@ -63,9 +63,36 @@ namespace gui {
             /// would tear down the client the worker thread is using.
             void SetModelFile(const wxString &model_file_path);
 
+            /// Loads the given rule file (a *.txt file under the "Rules"
+            /// sidebar tab) as this tab's agent rules: its content replaces
+            /// the system message in the request body - the same effect as
+            /// the TUI's /rules command. Refuses (with a warning) while a
+            /// query is running in this tab (it would race the worker
+            /// thread mutating the dialogue body), and when no model is
+            /// connected yet, since the rules belong to a client's dialogue.
+            void SetRuleFile(const wxString &rule_file_path);
+
             /// Full absolute path of the model connection file currently in
             /// use by this tab, or empty if none has been connected yet.
             const wxString& GetModelFilePath() const { return m_model_file_path; }
+
+            /// Caption shown for this tab in the MainFrame's dialogue
+            /// notebook: the tab's base label ("Dialogue N") plus, once a
+            /// model is connected, the model's own name (e.g.
+            /// "Dialogue 2 - my-model"), so each tab always shows which
+            /// LLM it is currently talking to.
+            wxString GetTabTitle() const;
+
+            /// True while a query (model reply / compression) is running in
+            /// this tab; MainFrame uses it to avoid touching the client's
+            /// dialogue state from the outside mid-query.
+            bool IsQueryRunning() const { return m_query_running.load(); }
+
+            /// Text of the system message currently loaded in this tab's
+            /// client (the agent "rules"), or empty if no client/model has
+            /// been connected yet. Used by MainFrame to badge the rule file
+            /// matching the active tab in the Rules sidebar tree.
+            std::string GetAgentRules() const;
 
             /// Loads a previously saved dialogue (see SaveDialogueFile()) -
             /// a full JSON request body, as produced by AiClient::GetDialogueBody() -
@@ -95,10 +122,14 @@ namespace gui {
 
             bool IsReasoningVisible() const { return m_show_reasoning; }
 
-            /// Called (by MainFrame) whenever this tab connects a model
-            /// (explicitly via SetModelFile(), or lazily on first send), so
-            /// the Models tree can badge the active connection file with a
-            /// check mark. The callback is cleared in the destructor.
+            /// Called (by MainFrame) whenever this tab's state that the
+            /// frame derives decorations from may have changed: a model is
+            /// connected (explicitly via SetModelFile(), or lazily on first
+            /// send), a rules file is applied (SetRuleFile()), a dialogue is
+            /// restored (OpenDialogueFile()) or a running query finishes -
+            /// the Models tree badges the active connection file and the
+            /// Rules tree the matching rule file with a check mark. The
+            /// callback is cleared in the destructor.
             void SetModelChangedCallback(const std::function<void()> &callback);
 
             /// Appends the given line to this tab's message input (on its
@@ -188,6 +219,11 @@ namespace gui {
 
             void NotifyModelChanged();
 
+            // Pushes GetTabTitle() into the owning dialogue notebook
+            // (wxAuiNotebook::SetPageText()); silently skipped if this tab
+            // cannot find its notebook (defensive).
+            void UpdateNotebookPageTitle();
+
             wxHtmlWindow *m_history = nullptr;
             wxTextCtrl *m_input = nullptr;
             wxButton *m_send_button = nullptr;
@@ -198,6 +234,12 @@ namespace gui {
 
             std::unique_ptr<AiClient> m_client;
             wxString m_model_file_path;
+
+            // Tab caption parts: the label the tab was created with
+            // ("Dialogue N") and the connected model's display name (empty
+            // until a connection succeeds) - see GetTabTitle().
+            wxString m_base_label;
+            wxString m_model_display_name;
 
             wxString m_markdown_source;
             console::TextOrigin m_current_origin = console::TextOrigin::normal;
@@ -213,9 +255,11 @@ namespace gui {
             std::thread m_query_thread;
             std::atomic<bool> m_query_running{false};
 
-            // Invoked whenever the connected model changes (see
-            // NotifyModelChanged()); owned by MainFrame, cleared in the
-            // destructor, guarded by m_callback_destroying.
+            // Invoked whenever tab state MainFrame derives from changes
+            // (model connect/switch, rules applied, dialogue restored,
+            // query finished - see NotifyModelChanged()); owned by
+            // MainFrame, cleared in the destructor, guarded by
+            // m_callback_destroying.
             std::function<void()> m_model_changed_callback;
             bool m_callback_destroying = false;
     };
