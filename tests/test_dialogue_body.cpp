@@ -3,6 +3,7 @@
 #include "working_dir.h"
 #include <rapidjson/document.h>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -37,7 +38,8 @@ namespace {
     /// WorkingDir singleton's skills/ scan - the machine's real library must
     /// not leak into exact-content assertions, so the tests that compare the
     /// system message pin the singleton to a fresh empty workdir first.
-    void IsolateFromRealSkillsLibrary(const char *tag)
+    /// Returns the isolated workdir path (for planting test skills into it).
+    std::string IsolateFromRealSkillsLibrary(const char *tag)
     {
         static int counter = 0;
         const std::filesystem::path root(PS_TEST_SANDBOX_ROOT);
@@ -46,6 +48,7 @@ namespace {
             (root / (std::string("skill_iso_") + tag + "_" + std::to_string(++counter))).generic_string();
         std::filesystem::remove_all(dir);
         WorkingDir::GetInstance().SetWorkDir(dir);
+        return dir;
     }
 
 } // namespace
@@ -121,6 +124,80 @@ PS_TEST(response_with_embedded_nul_survives)
     PS_CHECK(stored[3] == '\0');
     PS_CHECK(stored.substr(4) == "def");
     PS_CHECK(std::string(stored.c_str()) == "abc"); // c_str view stops at NUL, as expected
+}
+
+namespace
+{
+    /// Plants one valid skill (skills/<name>/SKILL.md) into the isolated
+    /// workdir's skills library - the <available_skills> system-message
+    /// decoration is built from this scan.
+    std::string PlantSkill(const std::string &workdir, const char *tag)
+    {
+        static int counter = 0;
+        const std::string name =
+            std::string("ps-sysmsg-skill-") + tag + "-" + std::to_string(++counter);
+        const std::string path = workdir + "/skills/" + name + "/SKILL.md";
+        std::filesystem::create_directories(
+            std::filesystem::path(path).parent_path());
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << "---\nname: " << name << "\ndescription: catalog test\n---\n"
+            << "Do the tagged steps.\n";
+        return name;
+    }
+} // namespace
+
+PS_TEST(system_message_skills_block_stripped_from_getter)
+{
+    const std::string workdir = IsolateFromRealSkillsLibrary("strip");
+    const std::string name = PlantSkill(workdir, "strip");
+    WorkingDir::GetInstance().UpdateSkills();
+
+    DialogueBody body;
+
+    // No skills -> no decoration at all
+    body.AddSystemMessage("plain rules");
+    PS_CHECK(body.GetSystemMessage() == "plain rules");
+
+    // With a skill in the library the request body carries the
+    // <available_skills> block - but GetSystemMessage() must still return
+    // the plain rules text the GUI check-mark comparison (and /rules show)
+    // needs
+    const std::string json = body.ToJsonString();
+    PS_CHECK(json.find("<available_skills>") != std::string::npos);
+
+    PS_CHECK(body.GetSystemMessage() == "plain rules");
+
+    // The engine's exact round-trip (SetAgentRules -> GetAgentRules): the
+    // decoration must not leak back into a re-applied rules text
+    body.AddSystemMessage(body.GetSystemMessage());
+    const rapidjson::Document doc = Parse(body.ToJsonString());
+    const auto &msgs = doc["messages"];
+    PS_CHECK(msgs.Size() == 1);
+    const std::string content = msgs[0]["content"].GetString();
+    PS_CHECK(content.find("<available_skills>") != std::string::npos); // present exactly once
+    PS_CHECK(content.find("<available_skills>", content.find("<available_skills>") + 1) ==
+             std::string::npos);
+    PS_CHECK(std::string(content.c_str(), content.find("\n\n<available_skills>")) == "plain rules");
+    PS_CHECK_MSG(body.GetSystemMessage() == "plain rules",
+                 "round-trip leaked the skills block into the rules text");
+}
+
+PS_TEST(system_message_getter_untouched_by_mentioned_tag)
+{
+    IsolateFromRealSkillsLibrary("mention");
+
+    DialogueBody body;
+
+    // A rules text that merely mentions the closing tag (and even ends with
+    // it): WithoutSkillsBlock must leave it alone - only the exact block
+    // shape appended by AddSystemMessage() is stripped
+    const std::string tricky = "rules mentioning </available_skills>";
+    body.AddSystemMessage(tricky);
+    PS_CHECK(body.GetSystemMessage() == tricky);
+
+    const std::string only_close = "<available_skills> is opened here</available_skills>";
+    body.AddSystemMessage(only_close);
+    PS_CHECK(body.GetSystemMessage() == only_close);
 }
 
 PS_TEST(system_message_replaces_not_duplicates)

@@ -44,6 +44,16 @@ class DialogueBody
 
         std::string GetSystemMessage() const;
 
+        /// The inverse of the <available_skills> append AddSystemMessage()
+        /// performs: removes the block appended at the tail of the stored
+        /// system message and returns the plain rules text. GetSystemMessage()
+        /// applies this on return, so callers that compare or display the
+        /// rules (the GUI Rules-tree check mark, the TUI's "/rules show") see
+        /// exactly the text that was passed into AddSystemMessage() - the
+        /// block must never round-trip back into a new AddSystemMessage()
+        /// call (it would stack up with every rules re-selection).
+        static std::string WithoutSkillsBlock(std::string sys_message);
+
         void ClearContext();
 
         /// Returns a new dialogue body for asking LLM to summarize context

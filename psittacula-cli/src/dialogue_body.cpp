@@ -14,6 +14,32 @@ struct DialogueBody::RequestJson
     rapidjson::Document body;
 };
 
+namespace {
+
+    // The <available_skills> block AddSystemMessage() appends to every
+    // system message: one <skill name="...">description</skill> line per
+    // skill found by the WorkingDir scan, telling the model what can be
+    // loaded with the load_skill tool. Kept next to WithoutSkillsBlock()
+    // (below): the two must stay exact inverses of each other.
+    std::string BuildSkillsBlock()
+    {
+        WorkingDir &w_dir = WorkingDir::GetInstance();
+        const auto skills = w_dir.GetSkillsList();
+        if (skills.empty())
+            return {};
+
+        Formatter fmt;
+        std::string block = "\n\n<available_skills>\n";
+        for (const auto &skill : skills)
+        {
+            block += fmt.Format("<skill name=\"%?\">%?</skill>\n", skill.first, skill.second);
+        }
+        block += "</available_skills>";
+        return block;
+    }
+
+} // namespace
+
 DialogueBody::DialogueBody()
     : m_request(std::make_unique<RequestJson>())
 {
@@ -104,19 +130,12 @@ void DialogueBody::AddSystemMessage(const std::string &sys_message)
         msg_value.AddMember("role", rapidjson::Value("system", alloc), alloc);
         std::string safe_sys_message = utf8::Sanitize(sys_message);
 
-        WorkingDir &w_dir = WorkingDir::GetInstance();
-        auto skills = w_dir.GetSkillsList();
-        if (!skills.empty())
-        {
-            Formatter fmt;
-            safe_sys_message += "\n\n<available_skills>\n";
-            for (auto &skill : skills)
-            {
-                std::string skill_line = fmt.Format("<skill name=\"%?\">%?</skill>\n", skill.first, skill.second);
-                safe_sys_message += skill_line;
-            }
-            safe_sys_message += "</available_skills>";
-        }
+        // The skills catalog is a per-request decoration, not part of the
+        // rules the user selected: appended here so the model sees what
+        // load_skill can load, and stripped again by GetSystemMessage()
+        // (WithoutSkillsBlock) so the stored text keeps round-tripping
+        // as the plain rules.
+        safe_sys_message += BuildSkillsBlock();
 
         msg_value.AddMember("content", rapidjson::Value(safe_sys_message.c_str(), static_cast<rapidjson::SizeType>(safe_sys_message.size()), alloc), alloc);
 
@@ -443,13 +462,43 @@ std::string DialogueBody::GetSystemMessage() const
             {
                 if (msg.HasMember("content") && msg["content"].IsString())
                 {
-                    return std::string(msg["content"].GetString());
+                    // Strip the <available_skills> decoration: the caller
+                    // must see the plain rules text it passed into
+                    // AddSystemMessage(), not the per-request catalog.
+                    return WithoutSkillsBlock(std::string(msg["content"].GetString()));
                 }
                 return "";
             }
         }
     }
     return "";
+}
+
+std::string DialogueBody::WithoutSkillsBlock(std::string sys_message)
+{
+    // The exact tail BuildSkillsBlock() appends to every system message:
+    // "\n\n<available_skills>\n<skill ...>\n...\n</available_skills>" -
+    // the catalog text is always separated from the rules by "\n\n". Only
+    // a text ending with the closing tag AND carrying that separator
+    // before the opening one is treated as decorated; anything else (e.g.
+    // a restored dialogue whose system message only mentions the tags) is
+    // returned untouched.
+    const std::string separator = "\n\n<available_skills>";
+    const size_t pos = sys_message.rfind(separator);
+    if (pos == std::string::npos)
+        return sys_message;
+
+    // Anything after the separator must be exactly the block text through
+    // its closing tag (no extra content between the catalog and the end)
+    if (sys_message.size() < pos + separator.size())
+        return sys_message;
+
+    const std::string suffix = "</available_skills>";
+    if (sys_message.compare(sys_message.size() - suffix.size(), suffix.size(), suffix) != 0)
+        return sys_message;
+
+    sys_message.resize(pos);
+    return sys_message;
 }
 
 void DialogueBody::AddToolCallMessages(const std::vector<ToolResponse> &responses)
