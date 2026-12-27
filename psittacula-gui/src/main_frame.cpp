@@ -111,6 +111,19 @@ namespace {
         return fn.GetName(); // top-level file: skills/<name>.md -> "<name>"
     }
 
+    // Appends a plain menu item carrying a stock-art icon. The icon id goes
+    // through the art provider with the wxART_MENU client hint so the size
+    // appropriate for a menu row is picked; the same stock ids are used by
+    // the toolbar, keeping a menu row visually paired with its toolbar
+    // sibling. wxMenuItem bitmaps render in native menus on wxMSW since
+    // 3.1.2 (and GTK/OSX), so no port falls back to a missing glyph.
+    void AppendWithArt(wxMenu *menu, int id, const wxString &label,
+        const wxString &help, const wxString &art_id)
+    {
+        wxMenuItem *item = menu->Append(id, label, help);
+        item->SetBitmap(wxArtProvider::GetBitmap(art_id, wxART_MENU));
+    }
+
 } // namespace
 
 wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
@@ -167,11 +180,19 @@ MainFrame::~MainFrame()
 
 void MainFrame::CreateMenuBar()
 {
+    // Stock icons on the File menu rows: the same ids as their toolbar
+    // siblings in CreateToolBar() (New/Open/Save/Export), so the menu and
+    // the toolbar read as one set of actions. AppendWithArt() requests the
+    // bitmaps with the wxART_MENU client hint (menu-sized variants).
     wxMenu *menu_file = new wxMenu();
-    menu_file->Append(ID_NewDialogue, "&New dialogue tab\tCtrl+T", "Open a new AI dialogue tab");
-    menu_file->Append(ID_OpenDialogue, "&Open dialogue...", "Open a saved dialogue into the active tab");
-    menu_file->Append(ID_SaveDialogue, "&Save dialogue...", "Save the active tab's dialogue");
-    menu_file->Append(ID_ExportDialogue, "&Export dialogue...", "Export the active tab's dialogue as Markdown");
+    AppendWithArt(menu_file, ID_NewDialogue,
+        "&New dialogue tab\tCtrl+T", "Open a new AI dialogue tab", wxART_NEW);
+    AppendWithArt(menu_file, ID_OpenDialogue,
+        "&Open dialogue...", "Open a saved dialogue into the active tab", wxART_FILE_OPEN);
+    AppendWithArt(menu_file, ID_SaveDialogue,
+        "&Save dialogue...", "Save the active tab's dialogue", wxART_FILE_SAVE);
+    AppendWithArt(menu_file, ID_ExportDialogue,
+        "&Export dialogue...", "Export the active tab's dialogue as Markdown", wxART_FILE_SAVE_AS);
 
     wxMenu *menu_model = new wxMenu();
     menu_model->Append(ID_CreateModel, "&Create...", "Create a new model connection file");
