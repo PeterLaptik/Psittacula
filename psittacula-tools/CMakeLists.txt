@@ -55,6 +55,11 @@ add_library(${PSITTACULA_TOOLS_NAME} STATIC
 	${SRC_DIR}/tool_web_fetch.h
 	${SRC_DIR}/tool_run_command.cpp
 	${SRC_DIR}/tool_run_command.h
+	${SRC_DIR}/skill_tool_common.h
+	${SRC_DIR}/tool_load_skill.cpp
+	${SRC_DIR}/tool_load_skill.h
+	${SRC_DIR}/tool_read_skill_resource.cpp
+	${SRC_DIR}/tool_read_skill_resource.h
 )
 
 set_target_properties(${PSITTACULA_TOOLS_NAME} PROPERTIES

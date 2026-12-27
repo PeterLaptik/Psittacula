@@ -1,8 +1,14 @@
 #include "test_framework.h"
 #include "dialogue_body.h"
+#include "working_dir.h"
 #include <rapidjson/document.h>
+#include <filesystem>
 #include <string>
 #include <vector>
+
+#ifndef PS_TEST_SANDBOX_ROOT
+#define PS_TEST_SANDBOX_ROOT "."
+#endif
 
 namespace {
 
@@ -25,6 +31,21 @@ namespace {
                 return true;
         }
         return false;
+    }
+
+    /// AddSystemMessage() appends an <available_skills> block built from the
+    /// WorkingDir singleton's skills/ scan - the machine's real library must
+    /// not leak into exact-content assertions, so the tests that compare the
+    /// system message pin the singleton to a fresh empty workdir first.
+    void IsolateFromRealSkillsLibrary(const char *tag)
+    {
+        static int counter = 0;
+        const std::filesystem::path root(PS_TEST_SANDBOX_ROOT);
+        std::filesystem::create_directories(root);
+        const std::string dir =
+            (root / (std::string("skill_iso_") + tag + "_" + std::to_string(++counter))).generic_string();
+        std::filesystem::remove_all(dir);
+        WorkingDir::GetInstance().SetWorkDir(dir);
     }
 
 } // namespace
@@ -104,6 +125,8 @@ PS_TEST(response_with_embedded_nul_survives)
 
 PS_TEST(system_message_replaces_not_duplicates)
 {
+    IsolateFromRealSkillsLibrary("replace");
+
     DialogueBody body;
     body.AddSystemMessage("rules v1");
     body.AddSystemMessage("rules v2");

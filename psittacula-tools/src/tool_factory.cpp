@@ -16,6 +16,8 @@
 #include "tool_project_task_manage.h"
 #include "tool_web_fetch.h"
 #include "tool_run_command.h"
+#include "tool_load_skill.h"
+#include "tool_read_skill_resource.h"
 #include <memory>
 
 void get_all_tools(std::vector<std::unique_ptr<ToolBase>> &acc)
@@ -37,4 +39,6 @@ void get_all_tools(std::vector<std::unique_ptr<ToolBase>> &acc)
     acc.push_back(std::make_unique<ToolProjectTaskManage>());
     acc.push_back(std::make_unique<WebFetchTool>());
     acc.push_back(std::make_unique<RunCommandTool>());
+    acc.push_back(std::make_unique<LoadSkillTool>());
+    acc.push_back(std::make_unique<ReadSkillResourceTool>());
 }

@@ -1,5 +1,6 @@
 #include "dialogue_body.h"
 #include "console_writer.h"
+#include "working_dir.h"
 #include "utf8_util.h"
 #include <iostream>
 #include <algorithm>
@@ -101,7 +102,22 @@ void DialogueBody::AddSystemMessage(const std::string &sys_message)
 
         rapidjson::Value msg_value(rapidjson::kObjectType);
         msg_value.AddMember("role", rapidjson::Value("system", alloc), alloc);
-        const std::string safe_sys_message = utf8::Sanitize(sys_message);
+        std::string safe_sys_message = utf8::Sanitize(sys_message);
+
+        WorkingDir &w_dir = WorkingDir::GetInstance();
+        auto skills = w_dir.GetSkillsList();
+        if (!skills.empty())
+        {
+            Formatter fmt;
+            safe_sys_message += "\n\n<available_skills>\n";
+            for (auto &skill : skills)
+            {
+                std::string skill_line = fmt.Format("<skill name=\"%?\">%?</skill>\n", skill.first, skill.second);
+                safe_sys_message += skill_line;
+            }
+            safe_sys_message += "</available_skills>";
+        }
+
         msg_value.AddMember("content", rapidjson::Value(safe_sys_message.c_str(), static_cast<rapidjson::SizeType>(safe_sys_message.size()), alloc), alloc);
 
         // Insert at index 0 manually

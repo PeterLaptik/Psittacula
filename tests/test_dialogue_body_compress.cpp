@@ -1,8 +1,14 @@
 #include "test_framework.h"
 #include "dialogue_body.h"
+#include "working_dir.h"
 #include <rapidjson/document.h>
+#include <filesystem>
 #include <string>
 #include <vector>
+
+#ifndef PS_TEST_SANDBOX_ROOT
+#define PS_TEST_SANDBOX_ROOT "."
+#endif
 
 namespace {
 
@@ -84,6 +90,17 @@ PS_TEST(purge_keeps_binary_reads)
 
 PS_TEST(compress_keeps_system_summary_and_last_messages)
 {
+    // Isolate the WorkingDir singleton: with a non-empty real skills library,
+    // AddSystemMessage() appends an <available_skills> block and this test's
+    // exact "sys-rules" comparison would fail
+    {
+        const std::filesystem::path root(PS_TEST_SANDBOX_ROOT);
+        std::filesystem::create_directories(root);
+        const std::string dir = (root / "skill_iso_compress").generic_string();
+        std::filesystem::remove_all(dir);
+        WorkingDir::GetInstance().SetWorkDir(dir);
+    }
+
     DialogueBody body;
     body.AddSystemMessage("sys-rules");
     body.AddUserMessage("q1");

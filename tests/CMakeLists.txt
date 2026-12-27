@@ -19,6 +19,7 @@ set(TEST_SOURCES
     test_text_splitter.cpp
     test_model_env_key.cpp
     test_project_memory_db.cpp
+    test_skill_tools.cpp
 )
 
 # Engine sources under test (psittacula-cli; http_client.cpp is excluded:
@@ -48,6 +49,8 @@ set(TOOLS_ENGINE_SOURCES
     ../psittacula-tools/src/tool_project_memory_search.cpp
     ../psittacula-tools/src/tool_project_memory_store.cpp
     ../psittacula-tools/src/tool_project_task_manage.cpp
+    ../psittacula-tools/src/tool_load_skill.cpp
+    ../psittacula-tools/src/tool_read_skill_resource.cpp
 )
 
 add_executable(tests-psittacula ${TEST_SOURCES} ${CLI_ENGINE_SOURCES} ${TUI_ENGINE_SOURCES} ${TOOLS_ENGINE_SOURCES})
