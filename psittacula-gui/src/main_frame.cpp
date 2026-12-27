@@ -96,6 +96,21 @@ namespace {
         return matches;
     }
 
+    // Skill name for a manifest path, matching the load_skill tool's lookup:
+    // a manifest in its own per-skill directory is addressed by the
+    // directory's name (skills/<name>/SKILL.md -> "<name>"), while a
+    // top-level file is addressed by its stem (skills/<name>.md -> "<name>").
+    wxString SkillNameFromManifestPath(const wxString &manifest_path)
+    {
+        wxFileName fn(manifest_path);
+
+        const wxArrayString &dirs = fn.GetDirs();
+        if (!dirs.IsEmpty())
+            return dirs.Last(); // skills/<name>/SKILL.md -> "<name>"
+
+        return fn.GetName(); // top-level file: skills/<name>.md -> "<name>"
+    }
+
 } // namespace
 
 wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
@@ -106,6 +121,7 @@ wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_MENU(ID_SetModel, MainFrame::OnSetModel)
     EVT_MENU(ID_SetRule, MainFrame::OnSetRule)
     EVT_MENU(ID_CreateRule, MainFrame::OnCreateRule)
+    EVT_MENU(ID_LoadSkill, MainFrame::OnLoadSkill)
     EVT_MENU(ID_ChooseProjectDir, MainFrame::OnChooseProjectDir)
     EVT_MENU(ID_ReadFile, MainFrame::OnReadFile)
     EVT_MENU(ID_CreateModel, MainFrame::OnCreateModel)
@@ -317,6 +333,20 @@ wxWindow* MainFrame::CreateSidebar()
     m_settings_tree->Bind(wxEVT_TREE_ITEM_RIGHT_CLICK, &MainFrame::OnRulesTreeContextMenu, this);
     m_settings_tree->Bind(wxEVT_TREE_ITEM_ACTIVATED, &MainFrame::OnRulesTreeDoubleClicked, this);
     m_sidebar_notebook->AddPage(m_settings_tree, "Rules");
+
+    // "Skills" tab: the agent skills library (Psittacula/skills/, managed by
+    // the load_skill / read_skill_resource tools). Right-clicking a skill
+    // manifest offers a "Load skill" entry that adds a 'Load skill <name>'
+    // line into the active dialogue tab's input (bound directly on this
+    // instance, mirroring the other trees); double-clicking opens the
+    // manifest in a shared editor tab (OnRulesTreeDoubleClicked).
+    m_skills_tree = new ProjectTreeCtrl(
+        m_sidebar_notebook, wxID_ANY,
+        wxString::FromUTF8(working_dir.GetSkillsDir())
+    );
+    m_skills_tree->Bind(wxEVT_TREE_ITEM_RIGHT_CLICK, &MainFrame::OnSkillsTreeContextMenu, this);
+    m_skills_tree->Bind(wxEVT_TREE_ITEM_ACTIVATED, &MainFrame::OnRulesTreeDoubleClicked, this);
+    m_sidebar_notebook->AddPage(m_skills_tree, "Skills");
 
     return m_sidebar_notebook;
 }
@@ -1002,6 +1032,46 @@ void MainFrame::OnSetRule(wxCommandEvent &)
     tab->SetRuleFile(m_context_menu_rule_path);
 }
 
+void MainFrame::OnSkillsTreeContextMenu(wxTreeEvent &event)
+{
+    wxTreeItemId item = event.GetItem();
+    if (!item.IsOk() || m_skills_tree->IsItemDir(item))
+        return; // no entries for the root or for subdirectories (resources)
+
+    wxString path = m_skills_tree->GetItemPath(item);
+    if (path.IsEmpty())
+        return;
+
+    // Select the right-clicked item too, so it is visually obvious which
+    // manifest the menu (and the status bar) refer to.
+    m_skills_tree->SelectItem(item);
+    m_context_menu_skill_path = path;
+
+    wxMenu menu;
+    menu.Append(ID_LoadSkill, "Load skill",
+        "Add a 'Load skill <name>' line to the active dialogue tab's input");
+    m_skills_tree->PopupMenu(&menu);
+}
+
+void MainFrame::OnLoadSkill(wxCommandEvent &)
+{
+    if (m_context_menu_skill_path.IsEmpty())
+        return;
+
+    DialogueTab *tab = GetActiveDialogueTab();
+    if (!tab)
+    {
+        wxMessageBox(
+            "No active dialogue tab. Open a dialogue tab first (Ctrl+T).",
+            "Psittacula", wxOK | wxICON_WARNING, this
+        );
+        return;
+    }
+
+    tab->AppendInputLine(
+        "Load skill " + SkillNameFromManifestPath(m_context_menu_skill_path));
+}
+
 void MainFrame::OnCreateRule(wxCommandEvent &)
 {
     // A small modal form; every control is parented to the dialog itself
@@ -1114,19 +1184,26 @@ void MainFrame::OnCreateRule(wxCommandEvent &)
 
 void MainFrame::OnRulesTreeDoubleClicked(wxTreeEvent &event)
 {
+    // Shared by the Rules and Skills trees (both per-instance bound): pick
+    // whichever tree raised the event - item ids are tree-local, so the
+    // item must always be resolved against its own tree.
+    auto *tree = dynamic_cast<ProjectTreeCtrl *>(event.GetEventObject());
+    if (!tree)
+        return;
+
     wxTreeItemId item = event.GetItem();
     if (!item.IsOk())
         return;
 
     // Only file activations open the editor; double-clicking a folder just
     // toggles its expansion (default tree behavior via event.Skip()).
-    if (m_settings_tree->IsItemDir(item))
+    if (tree->IsItemDir(item))
     {
         event.Skip();
         return;
     }
 
-    const wxString path = m_settings_tree->GetItemPath(item);
+    const wxString path = tree->GetItemPath(item);
     if (path.IsEmpty())
         return;
 

@@ -15,7 +15,7 @@ namespace gui {
 
     /// Main application window.
     /// Layout (wxAUI):
-    ///  - left pane:  a tab widget (wxNotebook) with three directory trees,
+    ///  - left pane:  a tab widget (wxNotebook) with four directory trees,
     ///                each one strictly rooted at its own Psittacula directory
     ///                (ProjectTreeCtrl - no outer / parent directories are
     ///                shown or reachable):
@@ -25,7 +25,12 @@ namespace gui {
     ///                                 file offers a "Set model" context
     ///                                 menu entry that connects it to the
     ///                                 currently active dialogue tab
-    ///                  - "Settings" - the workdir's settings (agent rules) directory
+    ///                  - "Rules"    - the workdir's settings (agent rules) directory
+    ///                  - "Skills"   - the workdir's skills directory;
+    ///                                 right-clicking a skill manifest offers
+    ///                                 a "Load skill" context menu entry that
+    ///                                 adds a 'Load skill <name>' line to the
+    ///                                 currently active dialogue tab's input
     ///  - right pane: tab widget for dialogues with AI (wxAuiNotebook), each
     ///                tab a DialogueTab - an interactive AiClient-backed
     ///                console::TextReceiver (see dialogue_tab.h)
@@ -50,7 +55,8 @@ namespace gui {
 
             // Rules tree: double-click on a rule file opens it in a
             // separate editor tab in the dialogue notebook (where it can
-            // be edited and saved, see FileEditorTab).
+            // be edited and saved, see FileEditorTab). The Skills tree
+            // behaves the same way for skill manifests.
             void OnRulesTreeDoubleClicked(wxTreeEvent &event);
 
             // Models tree: right-click context menu offering "Set model",
@@ -71,6 +77,17 @@ namespace gui {
             // into the workdir's settings directory - the GUI counterpart
             // of hand-creating a /rules candidate.
             void OnCreateRule(wxCommandEvent &event);
+
+            // Skills tree: right-click context menu offering "Load skill",
+            // which adds a 'Load skill <name>' line into the active dialogue
+            // tab's message input (for the user to review and send, mirroring
+            // the Project tree's "Read" entry) - the model picks the skill up
+            // through its load_skill tool at its discretion.
+            void OnSkillsTreeContextMenu(wxTreeEvent &event);
+            void OnLoadSkill(wxCommandEvent &event);
+            // Path of the skill manifest last right-clicked in the Skills
+            // tree (set by OnSkillsTreeContextMenu(), consumed by OnLoadSkill()).
+            wxString m_context_menu_skill_path;
 
             // Project tree: right-click on the tree's root (the project
             // folder itself) opens a context menu offering to pick a new
@@ -187,6 +204,7 @@ namespace gui {
             ProjectTreeCtrl *m_project_tree = nullptr;
             ProjectTreeCtrl *m_models_tree = nullptr;
             ProjectTreeCtrl *m_settings_tree = nullptr;
+            ProjectTreeCtrl *m_skills_tree = nullptr;
 
             wxAuiNotebook *m_dialogue_notebook = nullptr;
 
@@ -220,7 +238,8 @@ namespace gui {
         ID_ReadFile,
         ID_CreateModel,
         ID_CloseTab,
-        ID_CreateRule
+        ID_CreateRule,
+        ID_LoadSkill
     };
 
 } // namespace gui
