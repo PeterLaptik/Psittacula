@@ -268,7 +268,7 @@ void MainFrame::CreateLayout()
         .MinSize(200, -1)
         .BestSize(280, -1)
         .CloseButton(false)
-        .MaximizeButton(true);
+        .MaximizeButton(false); // no maximize button on the pane caption
 
     wxAuiPaneInfo pane_center;
     pane_center.Name("dialogues")

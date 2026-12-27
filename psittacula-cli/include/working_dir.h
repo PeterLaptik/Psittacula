@@ -4,6 +4,7 @@
 #include "format_util.h"
 #include <string>
 #include <vector>
+#include <map>
 
 struct ProjectFile
 {
@@ -32,6 +33,9 @@ class WorkingDir
 
         const std::vector<std::string> &GetModelsList() const;
 
+        void UpdateSkills();
+
+        const std::map<std::string, std::string> &GetSkillsList() const;
         std::string GetWorkDir() const;
 
         std::string GetProjectDir() const;
@@ -39,6 +43,8 @@ class WorkingDir
         std::string GetModelsDir() const;
 
         std::string GetSettingsDir() const;
+
+        std::string GetSkillsDir() const;
 
         std::string GetLogsDir() const;
 
@@ -52,11 +58,13 @@ class WorkingDir
 
         void CreateWorkingDirs();
         void FindModels();
+        void FindSkills();
 
         Formatter m_fmt;
         std::string m_workdir;      // Settings for model connections, etc
         std::string m_project_dir;  // Project: files and directories can be modified via file tools
         std::vector<std::string> models_list;
+        std::map<std::string, std::string> m_skills; // Skills: name -> description
 
         std::vector<ProjectFile> m_projects_files;
 };
