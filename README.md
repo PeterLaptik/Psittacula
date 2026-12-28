@@ -124,7 +124,7 @@ A toolbar above the dialogue area acts on the currently active (selected) dialog
 | Icon | Action |
 |------|--------|
 | **New** | Opens a new, empty dialogue tab (same as `Ctrl+T` / the File menu). |
-| **Open** | Loads a previously saved dialogue (full JSON body, see **Save**) into the active tab, replacing its whole conversation — same effect as the TUI's `/restore`. Connects a model first if the tab has none yet. |
+| **Open** | Loads a previously saved dialogue (full JSON body, see **Save**) into the active tab, replacing its whole conversation — same effect as the TUI's `/restore`. Connects a model first if the tab has none yet. All restored messages are inserted into the history view in one pass (the view re-renders once after the whole load, not once per message), so opening a large dialogue stays instant. |
 | **Save** | Saves the active tab's full dialogue state (JSON body, via `AiClient::GetDialogueBody()`) to a file — same effect as the TUI's `/dump`, so it can later be reopened with **Open**. |
 | **Export** | Exports the active tab's rendered conversation (the Markdown actually shown in the history view) to a `.md` file, for reading/sharing — one-way, not meant to be reopened with **Open**. |
 | *(separator)* | |

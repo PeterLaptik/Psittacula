@@ -59,6 +59,30 @@ DialogueTab::DialogueTab(wxWindow *parent, const wxString &label)
     BuildUi(label);
 }
 
+// RAII guard for bulk history updates (dialogue restore, compression,
+// etc.): suppresses the per-write wxHtmlWindow re-render performed by
+// WriteLine()/Write() and triggers a single re-render in its destructor.
+// Nesting-safe: suppression is a depth counter, the render fires once the
+// outermost guard dies.
+struct DialogueTab::ScopedHistoryRenderSuspension
+{
+    explicit ScopedHistoryRenderSuspension(DialogueTab *tab)
+        : m_tab(tab)
+    {
+        m_tab->SuspendHistoryRender();
+    }
+
+    ~ScopedHistoryRenderSuspension()
+    {
+        m_tab->ResumeHistoryRender();
+    }
+
+    ScopedHistoryRenderSuspension(const ScopedHistoryRenderSuspension &) = delete;
+    ScopedHistoryRenderSuspension &operator=(const ScopedHistoryRenderSuspension &) = delete;
+
+    DialogueTab *m_tab;
+};
+
 DialogueTab::~DialogueTab()
 {
     // Tell MainFrame first, while 'this' is still fully alive: it drops its
@@ -448,10 +472,18 @@ void DialogueTab::OpenDialogueFile(const wxString &file_path)
     // produced while parsing (one line per restored message, plus any
     // parse errors) arrives through WriteLine()/Write() as usual.
     Clear();
-    console::set_up_console(this);
-    m_client->RestoreDialogueFrom(content);
-    if (console::get_current_receiver() == this)
-        console::set_up_console(nullptr);
+    {
+        // Suppress per-line history re-rendering: restoring replays every
+        // message (plus a splitter line per message) through WriteLine()
+        // inline on this GUI thread; without suppression each one runs a
+        // full wxHtmlWindow::SetPage() and the window is frozen for the
+        // entire load on large dialogues. One render at the end instead.
+        ScopedHistoryRenderSuspension no_render(this);
+        console::set_up_console(this);
+        m_client->RestoreDialogueFrom(content);
+        if (console::get_current_receiver() == this)
+            console::set_up_console(nullptr);
+    }
 
     // The restored dialogue carries its own system message: the rule file
     // matching the new agent rules (possibly none) has to be re-derived
@@ -999,8 +1031,26 @@ void DialogueTab::CloseOpenSpan()
     m_span_open = false;
 }
 
+void DialogueTab::SuspendHistoryRender()
+{
+    ++m_suppressed_history_renders;
+}
+
+void DialogueTab::ResumeHistoryRender()
+{
+    if (m_suppressed_history_renders > 0)
+        --m_suppressed_history_renders;
+    if (m_suppressed_history_renders == 0)
+        RenderHistory();
+}
+
 void DialogueTab::RenderHistory()
 {
+    // Bulk updates suppress intermediate renders; the RAII guard performs
+    // the single re-render when it is destroyed (see OpenDialogueFile()).
+    if (m_suppressed_history_renders > 0)
+        return;
+
     m_history->SetPage(RenderMarkdownToHtml(m_markdown_source, m_show_reasoning));
 
     // Scroll to the bottom so newly streamed text stays visible

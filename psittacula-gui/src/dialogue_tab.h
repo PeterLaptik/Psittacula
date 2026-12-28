@@ -257,6 +257,19 @@ namespace gui {
 
             // Re-renders the whole history view from the accumulated
             // Markdown source and scrolls to the bottom
+            /// RAII guard, defined in dialogue_tab.cpp: while alive,
+            /// suppresses intermediate history re-renders and triggers one
+            /// re-render on destruction (see SuspendHistoryRender()).
+            struct ScopedHistoryRenderSuspension;
+
+            /// While suppressed, RenderHistory() does nothing;
+            /// ResumeHistoryRender() decrements the suppression depth and
+            /// re-renders the history once it reaches zero. Use the RAII
+            /// ScopedHistoryRenderSuspension (dialogue_tab.cpp) to keep the
+            /// pair exception-safe.
+            void SuspendHistoryRender();
+            void ResumeHistoryRender();
+
             void RenderHistory();
 
             void SetInputEnabled(bool enabled);
@@ -296,6 +309,15 @@ namespace gui {
             // Whether "reasoning"-origin text is currently shown in the
             // history view; see SetReasoningVisible()/RenderHistory().
             bool m_show_reasoning = false;
+
+            // Rendering suppression depth for bulk updates: while greater
+            // than zero, RenderHistory() is a no-op. Restoring a dialogue
+            // replays every restored message (plus one splitter line per
+            // message) through console output; rendering that would mean a
+            // full wxHtmlWindow::SetPage() per line and freeze the GUI on
+            // large dialogues. ResumeHistoryRender() re-renders once the
+            // depth reaches zero.
+            int m_suppressed_history_renders = 0;
 
             std::thread m_query_thread;
             std::atomic<bool> m_query_running{false};
