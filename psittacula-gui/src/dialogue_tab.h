@@ -6,6 +6,8 @@
 
 #include <wx/panel.h>
 #include <wx/string.h>
+#include <wx/datetime.h>
+#include <wx/timer.h>
 
 #include <atomic>
 #include <functional>
@@ -66,6 +68,18 @@ namespace gui {
             // Cap for a restored height: a pane taller than this would
             // starve the history view after e.g. a font/DPI change
             static const int kMaxInputHeight = 520;
+
+            // Streaming render throttle: wxHtmlWindow::SetPage() re-parses
+            // the whole accumulated Markdown, so re-rendering on every
+            // streamed chunk costs O(chunks x document) time on the GUI
+            // thread and visibly freezes the tab during long replies.
+            // Coalesces bursts of streamed chunks into one render at most
+            // every kStreamRenderIntervalMs, unless the history source has
+            // grown by kStreamRenderTextDelta code units since the last
+            // render (a large burst paints immediately instead of being
+            // capped at ~10 fps).
+            static const unsigned kStreamRenderIntervalMs = 100;
+            static const size_t kStreamRenderTextDelta = 4096;
 
             DialogueTab(wxWindow *parent, const wxString &label);
 
@@ -270,6 +284,24 @@ namespace gui {
             void SuspendHistoryRender();
             void ResumeHistoryRender();
 
+            /// Streaming throttle for WriteLine()/Write()/RefreshStatus():
+            /// forces a history render at most once per
+            /// kStreamRenderIntervalMs, unless new streamed text since the
+            /// last render already exceeds kStreamRenderTextDeltaBytes (a
+            /// large burst paints immediately instead of being capped at
+            /// ~10 fps). Called after AppendOrigin() appends streamed text;
+            /// a full render always follows the turn (OnQueryFinished()).
+            void ScheduleStreamedRender();
+
+            /// Immediate render with a fresh throttle stamp (coverage
+            /// window/size for ScheduleStreamedRender()); stops the
+            /// pending deferred-render timer.
+            void RenderThrottled();
+
+            /// Deferred render delivered by m_throttle_timer for a burst
+            /// that arrived inside the coalescing window.
+            void OnThrottleTimer(wxTimerEvent &event);
+
             void RenderHistory();
 
             void SetInputEnabled(bool enabled);
@@ -318,6 +350,16 @@ namespace gui {
             // large dialogues. ResumeHistoryRender() re-renders once the
             // depth reaches zero.
             int m_suppressed_history_renders = 0;
+
+            // Streaming render throttle state (see ScheduleStreamedRender()
+            // and RenderHistory()): the time of the last history render
+            // and the history source length it covered; m_last_render_valid
+            // marks "not rendered yet"; m_throttle_timer delivers the one
+            // deferred render inside the coalescing window.
+            wxDateTime m_last_history_render;
+            bool m_last_render_valid = false;
+            size_t m_source_len_at_last_render = 0;
+            wxTimer m_throttle_timer;
 
             std::thread m_query_thread;
             std::atomic<bool> m_query_running{false};

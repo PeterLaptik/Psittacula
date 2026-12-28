@@ -14,6 +14,8 @@
 #include <wx/stattext.h>
 #include <wx/msgdlg.h>
 #include <wx/thread.h>
+#include <wx/datetime.h>
+#include <wx/timer.h>
 #include <wx/aui/auibook.h>
 
 #include <fstream>
@@ -102,6 +104,10 @@ DialogueTab::~DialogueTab()
         m_query_thread.join();
     }
 
+    // Stop the deferred-render timer before the window dies; a timer
+    // event after destruction would touch freed members.
+    m_throttle_timer.Stop();
+
     ReleaseQueryLock();
 }
 
@@ -187,6 +193,12 @@ void DialogueTab::BuildUi(const wxString &label)
     m_clear_button->Bind(wxEVT_BUTTON, &DialogueTab::OnClearClicked, this);
     m_compress_button->Bind(wxEVT_BUTTON, &DialogueTab::OnCompressClicked, this);
     m_input->Bind(wxEVT_KEY_DOWN, &DialogueTab::OnInputKeyDown, this);
+
+    // One-shot deferred render for the streamed-text coalescing window
+    // (see ScheduleStreamedRender()); before the initial RenderHistory()
+    // so any state reset there is delivered with the timer owned.
+    m_throttle_timer.SetOwner(this);
+    m_throttle_timer.Bind(wxEVT_TIMER, &DialogueTab::OnThrottleTimer, this);
 
     m_splitter->Bind(wxEVT_SPLITTER_SASH_POS_CHANGED, &DialogueTab::OnSplitterSashChanged, this);
     m_splitter->Bind(wxEVT_SPLITTER_DOUBLECLICKED, &DialogueTab::OnSplitterDoubleClick, this);
@@ -828,6 +840,13 @@ void DialogueTab::OnQueryFinished(const wxString &error_message)
     m_markdown_source << "\n";
     RenderHistory();
 
+    // Drop any pending throttled render and the coverage stamp: the
+    // render above is the current truth, and the *next* turn's first
+    // streamed chunk must paint immediately rather than being assumed
+    // covered by a stamp that outlived its own turn.
+    m_throttle_timer.Stop();
+    m_last_render_valid = false;
+
     ReleaseQueryLock();
 
     // Decorations that skipped mid-query refreshes (the Rules-tree check
@@ -879,7 +898,10 @@ void DialogueTab::WriteLine(const std::string &message, console::TextOrigin orig
         // concatenated) - close its <span> right away so it never merges
         // with an unrelated chunk that happens to share the same origin.
         CloseOpenSpan();
-        RenderHistory();
+        // Throttled: a full SetPage() per streamed line would freeze the
+        // UI (see ScheduleStreamedRender()); one render coalesces the
+        // burst, OnQueryFinished() re-renders after the turn regardless.
+        ScheduleStreamedRender();
     };
 
     if (wxThread::IsMain())
@@ -892,7 +914,10 @@ void DialogueTab::Write(const std::string &message, console::TextOrigin origin)
 {
     auto action = [this, message, origin]() {
         AppendOrigin(message, origin);
-        RenderHistory();
+        // Throttled exactly like WriteLine(): streamed chunks arrive one
+        // at a time via CallAfter(), a per-chunk full re-render of the
+        // growing Markdown history stalls the whole interface.
+        ScheduleStreamedRender();
     };
 
     if (wxThread::IsMain())
@@ -1042,6 +1067,59 @@ void DialogueTab::ResumeHistoryRender()
         --m_suppressed_history_renders;
     if (m_suppressed_history_renders == 0)
         RenderHistory();
+}
+
+void DialogueTab::ScheduleStreamedRender()
+{
+    // Bulk-update mode: RenderHistory() is suppressed and the RAII guard
+    // re-renders once at the end - do not fight it with timer renders.
+    if (m_suppressed_history_renders > 0)
+        return;
+
+    if (m_last_render_valid)
+    {
+        const size_t source_len = m_markdown_source.length();
+        const size_t grown = source_len > m_source_len_at_last_render ?
+            source_len - m_source_len_at_last_render : 0;
+        const bool inside_window =
+            wxDateTime::Now() - m_last_history_render <
+            wxTimeSpan::Milliseconds(static_cast<long>(kStreamRenderIntervalMs));
+
+        // Inside the coalescing window (and the burst is not huge):
+        // schedule one deferred render, no matter how many further chunks
+        // arrive in between - they are all covered by it.
+        if (inside_window && grown < kStreamRenderTextDelta)
+        {
+            if (!m_throttle_timer.IsRunning())
+                m_throttle_timer.StartOnce(kStreamRenderIntervalMs);
+            return;
+        }
+    }
+
+    // Window elapsed (or first streamed text of the turn, or a huge
+    // burst): render right away and stamp the coverage.
+    RenderThrottled();
+}
+
+void DialogueTab::RenderThrottled()
+{
+    m_throttle_timer.Stop();
+    m_last_history_render = wxDateTime::Now();
+    m_last_render_valid = true;
+    m_source_len_at_last_render = m_markdown_source.length();
+    RenderHistory();
+}
+
+void DialogueTab::OnThrottleTimer(wxTimerEvent &event)
+{
+    event.Skip();
+
+    // The deferred render of a burst that started inside the window.
+    // (Suppressed mode: the bulk guard re-renders instead.)
+    if (m_suppressed_history_renders > 0)
+        return;
+
+    RenderThrottled();
 }
 
 void DialogueTab::RenderHistory()
