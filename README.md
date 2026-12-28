@@ -1,7 +1,7 @@
 
 # Psittacula
 
-A lightweight terminal-based AI coding agent that was written to run with local **llama.cpp** (it works with some
+A lightweight terminal-based AI coding agent (and GUI wrapper) that was written to run with local **llama.cpp** (it works with some
 OpenAI-compatible gateways as well).
 
 Psittacula streams answers in real time, shows model reasoning, and gives the model a multi-tool
@@ -25,9 +25,9 @@ _______________________________________________________
 - **Streaming SSE output** with a live spinner, token/context usage bar.
 - **Reasoning display**: `reasoning_content` / `reasoning` / `thinking` chunks are rendered
   and can be hidden (`/reasoning false`).
-- **Agent tools** (17): file create/read/modify/search/list/remove/copy/move, directory
+- **Agent tools** (21): file create/read/modify/search/list/remove/copy/move, directory
   create/delete, binary files via base64, web fetch, shell commands, plus a persistent
-  project memory: rules, decisions and tasks are stored in and survive between agent sessions and restarts.
+  project memory: rules, decisions and tasks, and an agent **skills** library (`load_skill`, `read_skill_resource`).
 - **Sandbox**: all file tools and command working directories are confined to the *project
   directory*; escapes are rejected with a `permission_denied` tool error the model can understand.
 - **Confirmation gate**: shell commands always ask (y/n); non-GET web requests ask as well.
@@ -93,19 +93,76 @@ launched from — so the left-hand file hierarchy shows that folder's contents r
 the GUI from the project folder you want to browse (e.g. `cd my-project && psittacula-gui-X.X.X`),
 or switch to another folder from inside the GUI.
 
-The left-hand sidebar has three tabs, each a directory tree (`gui::ProjectTreeCtrl`) rooted
+The left-hand sidebar has four tabs, each a directory tree (`gui::ProjectTreeCtrl`) rooted
 **strictly** at its own Psittacula directory — the tree's root node *is* that folder itself,
 with no parent/drive/"This PC" item above it, so outer directories are neither shown nor
 reachable by navigating the tree:
 
 | Tab | Root directory |
 |-----|-----------------|
-| **Project**  | The project (sandbox) directory — files the agent's tools may read/create/modify. |
-| **Models**   | `workdir/models` — model connection files (`*.txt`). |
-| **Settings** | `workdir/settings` — agent rules / system prompts (`*.txt`). |
+| **Project**  | The project (sandbox) directory — files the agent's tools may read/create/modify. Right-clicking the tree's root folder offers **"Choose project directory..."** — a directory picker that re-roots the tree and re-points the agent's sandbox (file-tool root, project memory location) at the chosen folder. |
+| **Models**   | `workdir/models` — model connection files (`*.txt`). Right-clicking a file here opens a **"Set model"** context menu entry that connects the currently active dialogue tab to that model (loads/replaces its `AiClient`; refused while that tab has a query running). The connection file of the **active** dialogue tab is badged with a green check mark (the mark follows tab switches, model changes and tab closes). |
+| **Rules** | `workdir/settings` — agent rules / system prompts (`*.txt`). Right-clicking a file here opens a **"Set rule"** context menu entry that applies it as the active dialogue tab's system prompt (same effect as the TUI's `/rules`; refused while that tab has a query running or no model connected yet). Right-clicking the root folder offers **"Create rule"** — a small form (file name, `.txt` appended automatically, "open in editor" checkbox) that creates a new empty rule file (refuses to overwrite) and shows it in the tree immediately; the file can be filled in right away in the editor tab it opens. The rule file matching the **active** tab's current rules is badged with a green check mark (the mark is derived from the tab's live system message, so it follows tab switches, rule changes, dialogue restores and tab closes). |
+| **Skills** | `workdir/skills` — the agent skills library managed by the agent's `load_skill` / `read_skill_resource` tools (skill manifests in their own per-skill directories, plus resources next to them). Double-clicking a manifest opens it in an editor tab; right-clicking it offers a **"Load skill"** context menu entry that adds a `Load skill <name>` line into the active dialogue tab's message input — ready to review and send — so the model loads the skill through its own `load_skill` tool at its discretion. |
 
 Each dialogue tab (right pane, `gui::DialogueTab`) is a fully interactive AI chat, backed by its
-own `AiClient` (the same engine used by the console app)
+own `AiClient` (the same engine used by the console app). By default a new tab lazily connects to
+the first model connection file found on its first sent message; use the Models tab's **"Set
+model"** context menu at any time afterwards to switch it to a different connection. A tab's
+caption always shows the LLM it is talking to: plain `Dialogue N` until a connection is made,
+then `Dialogue N — <model name>`, re-composed on every (re)connect (a failed re-connect keeps
+the previous model's caption, since the previous connection remains active).
+
+The app starts on a **Welcome** tab — a built-in, read-only instructions page (the first tab in
+the row) describing the sidebar tabs, tab types, setup and File-menu actions with the same
+Markdown rendering the dialogues use for their history. It is closable like any other tab, never
+participates in queries, and frame actions that need an active dialogue tab keep working
+normally while it is in front (they just warn that no dialogue tab is selected).
+
+A toolbar above the dialogue area acts on the currently active (selected) dialogue tab:
+
+| Icon | Action |
+|------|--------|
+| **New** | Opens a new, empty dialogue tab (same as `Ctrl+T` / the File menu). |
+| **Open** | Loads a previously saved dialogue (full JSON body, see **Save**) into the active tab, replacing its whole conversation — same effect as the TUI's `/restore`. Connects a model first if the tab has none yet. |
+| **Save** | Saves the active tab's full dialogue state (JSON body, via `AiClient::GetDialogueBody()`) to a file — same effect as the TUI's `/dump`, so it can later be reopened with **Open**. |
+| **Export** | Exports the active tab's rendered conversation (the Markdown actually shown in the history view) to a `.md` file, for reading/sharing — one-way, not meant to be reopened with **Open**. |
+| *(separator)* | |
+| **Show reasoning** | A toggle button: shows/hides the model's reasoning text in the active tab's history view without discarding it (toggling back on needs no re-query). Its checked state follows whichever dialogue tab is currently selected. |
+
+Each dialogue tab also has **Clear** and **Compress** buttons next to Send/Stop (both ask for
+confirmation, and both refuse while a query is running):
+
+- **Clear** — resets the dialogue: the context keeps only the system message and the history
+  view starts fresh (same effect as the TUI's `/clear`).
+- **Compress** — asks the model to summarize the older history into a compact summary, keeping
+  the last messages in full (same effect as the TUI's `/compress`). Sends a request to the model
+  and may take a while.
+
+Right-clicking a file in the Project tab offers a **"Read"** entry that adds a
+`Read <full path>` line into the active dialogue tab's message input, ready to review and send
+(so the model picks the file up through its own `read_file` tool at its discretion).
+
+Double-clicking a rule file in the Rules tab (or a skill manifest in the Skills tab) opens it in
+an **editor tab** (in the same notebook
+as the dialogue tabs): edit it and save with `Ctrl+S` or the Save button; unsaved edits are
+flagged with `*` in the tab caption and offered to be saved when that tab or the whole
+application is closed. An *unmodified* editor tab silently reloads from disk when activated
+(picking up changes made outside the GUI, e.g. by the agent's own tools); the sidebar's check
+marks keep tracking the last active dialogue while an editor tab is in front. The **Window**
+menu lists every open tab for quick switching and has a **Close tab** entry equivalent to
+wxAUI's per-tab "x".
+
+The **File** menu mirrors the toolbar (New dialogue tab `Ctrl+T`, Open/Save/Export dialogue),
+and the **Model** menu has **Create...**, which opens a small form (file name, model name, host,
+optional chat endpoint / context size / API-key env var) and writes a model connection file into
+the workdir's `models/` directory — the GUI equivalent of the TUI's `/model create` (the Models
+sidebar tab shows the new file immediately).
+
+Open/Save use the workdir's `logs/` directory by default (matching the TUI's `/dump` and
+`/restore`); Export defaults to a `.md` file in the same place. All three refuse (with a warning)
+when there is no active dialogue tab, and Open/Save additionally refuse while a query is running
+in the target tab.
 
 ---
 
@@ -128,6 +185,8 @@ On first start the workdir structure is created and, if no model connections exi
 $HOME/Psittacula                        (POSIX default workdir)
 ├── models/      *.txt model connection files
 ├── settings/    agent rules (system prompts); defaults are created on first run
+├── skills/      agent skills: skills/<name>/SKILL.md manifests (YAML frontmatter name+description,
+│                optional resources next to them) or flat skills/<name>.md/.yaml; created empty on first
 ├── projects/    default sandbox for the agent's file tools
 └── logs/        dialogue log files (dialogue_*.txt) and dumps
 ```
@@ -230,6 +289,8 @@ All path arguments accept an **absolute path or a path relative to the project (
 | `project_memory_store` | Store one fact ("remember this …") into the persistent project memory: a rule, a decision, a non-obvious answer, a user preference. One call — one compact fact; caps: 200 B topic, 4 KiB content; `replace_topic=true` rewrites the newest fact of that topic instead of appending. |
 | `project_memory_search` | Search the remembered facts. Filters: `query` (substring over topic, content, tags and related files), `tags` (any-of), `topic` (substring, an exact topic match ranks first). Results are relevance-sorted (newest first as a tie-break) and capped (25 facts, snippets up to 240 chars, `truncated` flag). |
 | `project_task_manage` | The project task notebook: one tool with the actions `create | get | list | update | delete`. A task has a title, status (`todo | in_progress | blocked | done`), priority (`low | medium | high`), description, `blockers`, `next_steps` and `related_files`. On update an omitted list means "keep", a single dash `-` clears it. |
+| `load_skill` | Load an agent skill by name from the user-managed `skills/` library (outside the sandbox). Supported manifest shapes: `skills/<name>/SKILL.md` (YAML frontmatter `name`+`description`; the file may also be plain `*.yaml` / `*.yml` next to resources) or a single `skills/<name>.yaml`. The response carries the full instructions plus the frontmatter `description`; a frontmatter `name:` that disagrees with its file/folder name makes the skill rejected (`invalid_skill`) until fixed. A wrong request name returns `not_found` with the list of available skills. |
+| `read_skill_resource` | Read a supporting file (template, checklist, reference) that ships next to the loaded skill's manifest: `path` is relative to the skill's directory. Text only (256 KiB cap), `..`-escapes and absolute paths are rejected (`permission_denied`). |
 | `web_fetch` | HTTP GET/POST with size caps and optional headers/body. Confirmation is requested for POST requests, custom headers or loopback URLs. |
 | `run_command` | Shell command (`cmd.exe` on Windows, `/bin/sh` on POSIX) with a confirmation prompt, working-directory sandbox check, timeout (default 120 s, max 1 h) and per-stream output caps (default 100 KB). |
 
@@ -286,7 +347,7 @@ Four C++17 static-library/executable modules, built by one CMake root project:
 | Directory          | What it is |
 |--------------------|------------|
 | `psittacula-tui/`  | The terminal application: screen/panels/input, keyboard decoding, chat commands, model & rules pickers. |
-| `psittacula-gui/`  | The wxWidgets GUI client: a wxAUI-managed main window (left: a Project/Models/Settings tabbed sidebar, each a directory tree rooted strictly at its own folder, no outer dirs visible; right: a tab widget of interactive AI dialogues — each `gui::DialogueTab` owns an `AiClient` and implements `console::TextReceiver`, rendering Markdown history via `md4c` + `wxHtmlWindow`, with a multiline input, Send/Stop buttons and a live status line). Can be disabled with `-DNO_GUI=ON`. |
+| `psittacula-gui/`  | The wxWidgets GUI client: a wxAUI-managed main window with a File menu (New/Open/Save/Export dialogue), a Model menu (Create...) and a toolbar (New/Open/Save/Export dialogue, Show-reasoning toggle — acting on the active tab), left: a Project/Models/Rules/Skills tabbed sidebar, each a directory tree rooted strictly at its own folder, no outer dirs visible — the Project tab's root offers a right-click "Choose project directory..." picker and its files a right-click "Read" menu; the Models tab offers a right-click "Set model" context menu, the Rules tab a "Set rule" one (plus root "Create rule"), the Skills tab a "Load skill" one; right: a tab widget of interactive AI dialogues — each `gui::DialogueTab` owns an `AiClient` and implements `console::TextReceiver`, rendering Markdown history via `md4c` + `wxHtmlWindow`, with a multiline input, Send/Stop/Clear/Compress buttons and a live status line). Can be disabled with `-DNO_GUI=ON`. |
 | `psittacula-cli/`  | The engine: `AiClient`, libcurl HTTP/SSE client, dialogue body (RapidJSON), connectivity checker, working-dir/sandbox singleton, undo/redo manager. |
 | `psittacula-tools/`| The agent tool implementations (one class per tool, registered into a dispatcher) and the persistent project memory store (`ProjectMemoryDb`). |
 
