@@ -252,6 +252,25 @@ void DialogueTab::SetModelFile(const wxString &model_file_path)
     ConnectModel(model_file_path);
 }
 
+void DialogueTab::ConnectDefaultModel()
+{
+    // Only meaningful while the tab is still disconnected: a later "Set
+    // model" switch must not be undone by this call, and a running query
+    // means the tab owns a client already.
+    if (m_client || m_query_running.load())
+        return;
+
+    // No model connections yet: stay silent (the lazy send-time path keeps
+    // its explanatory message) instead of pre-populating a brand-new tab
+    // with the "No model connections found" error banner.
+    WorkingDir &working_dir = WorkingDir::GetInstance();
+    working_dir.UpdateModels();
+    if (working_dir.GetModelsList().empty())
+        return;
+
+    EnsureClient();
+}
+
 void DialogueTab::SetRuleFile(const wxString &rule_file_path)
 {
     if (m_query_running.load())

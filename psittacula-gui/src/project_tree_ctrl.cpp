@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <functional>
 #include <system_error>
+#include <cctype>
+#include <cwctype>
 
 namespace fs = std::filesystem;
 
@@ -78,6 +80,17 @@ namespace {
         wxTreeItemId first_child = tree->GetFirstChild(item, cookie);
         return first_child.IsOk() && tree->GetItemData(first_child) == nullptr;
     }
+
+    // Case-insensitive ASCII (and UTF-16 code-unit) fold, mirroring the
+    // byte-wise ::tolower convention used by the engine's IsInWorkDir():
+    // "GPT.txt" and "gpt.txt" name the same file on Windows' case-insensitive
+    // filesystem, so a mark set under either spelling must match.
+    std::wstring FoldCaseAscii(std::wstring s)
+    {
+        std::transform(s.begin(), s.end(), s.begin(),
+            [](wchar_t c) { return static_cast<wchar_t>(::towlower(c)); });
+        return s;
+    }
 }
 
 /// Per-item payload: the full path and whether the item is a directory.
@@ -120,6 +133,18 @@ ProjectTreeCtrl::ProjectTreeCtrl(wxWindow *parent, wxWindowID id, const wxString
     AssignImageList(images);
 
     SetRootPath(root_path);
+}
+
+std::wstring ProjectTreeCtrl::MakePathKey(const wxString &path)
+{
+    if (path.IsEmpty())
+        return {};
+
+    // lexically_normal() collapses any mix of '/' and the platform
+    // separator into canonical native separators (pure lexical work - no
+    // disk access), so "dir/file.txt" and "dir\\file.txt" produce
+    // identical keys on Windows.
+    return FoldCaseAscii(fs::path(path.ToStdWstring()).lexically_normal().wstring());
 }
 
 void ProjectTreeCtrl::SetRootPath(const wxString &root_path)
@@ -211,9 +236,13 @@ void ProjectTreeCtrl::ApplyImage(const wxTreeItemId &item)
     if (!data)
         return;
 
+    // Compare canonical keys, never raw strings: item paths come from the
+    // tree's root string (which can carry '/' from GetModelsDir() etc.)
+    // while mark paths come from WorkingDir listings (backslash form), and
+    // Windows names files case-insensitively.
+    const std::wstring key = MakePathKey(data->GetFullPath());
     const bool marked = std::find(
-        m_marked_paths.begin(), m_marked_paths.end(), data->GetFullPath()
-    ) != m_marked_paths.end();
+        m_marked_keys.begin(), m_marked_keys.end(), key) != m_marked_keys.end();
 
     if (data->IsDir())
     {
@@ -234,6 +263,13 @@ void ProjectTreeCtrl::SetMarkedPaths(const std::vector<wxString> &paths)
         return;
 
     m_marked_paths = paths;
+
+    // Keep the comparison keys in lockstep with the raw list: one
+    // normalization per mark, none per tree item
+    m_marked_keys.clear();
+    m_marked_keys.reserve(paths.size());
+    for (const wxString &path : paths)
+        m_marked_keys.push_back(MakePathKey(path));
 
     // Full refresh: re-apply images to the root and to every already
     // materialized (visible or expanded) item recursively. Unexpanded

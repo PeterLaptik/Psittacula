@@ -63,6 +63,17 @@ namespace gui {
             /// would tear down the client the worker thread is using.
             void SetModelFile(const wxString &model_file_path);
 
+            /// Connects this tab to the default (first available) model
+            /// connection right away instead of waiting for the first
+            /// message (the lazy EnsureClient() path - which stays as the
+            /// fallback for tab restores). MainFrame calls this right after
+            /// the tab has been added to the notebook, so a brand-new tab
+            /// immediately shows the connected model in its caption and
+            /// gets both tree check marks (the model connection file in the
+            /// Models tab, and the default.txt agent rules the engine
+            /// installs for a fresh client in the Rules tab).
+            void ConnectDefaultModel();
+
             /// Loads the given rule file (a *.txt file under the "Rules"
             /// sidebar tab) as this tab's agent rules: its content replaces
             /// the system message in the request body - the same effect as

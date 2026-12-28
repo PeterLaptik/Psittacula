@@ -1,6 +1,7 @@
 #include "main_frame.h"
 #include "working_dir.h"
 #include "dialogue_tab.h"
+#include "welcome_tab.h"
 #include "file_editor_tab.h"
 
 #include <wx/menu.h>
@@ -290,11 +291,33 @@ void MainFrame::CreateLayout()
         wxAUI_NB_TOP | wxAUI_NB_TAB_MOVE | wxAUI_NB_CLOSE_ON_ACTIVE_TAB | wxAUI_NB_SCROLL_BUTTONS
     );
 
-    // Start with one empty dialogue tab
+    // Welcome tab: instructions on how to use the app, always present at
+    // startup (the fixed first tab). It is a plain wxPanel - GetActive
+    // DialogueTab()'s dynamic_cast never returns it, so frame actions that
+    // need a real dialogue tab warn about "no active dialogue tab" while
+    // the Welcome page stays in front.
+    WelcomeTab *welcome = new WelcomeTab(m_dialogue_notebook);
+    m_dialogue_notebook->AddPage(welcome, welcome->GetTabTitle(), false);
+
+    // Start with one empty dialogue tab next to it
     DialogueTab *first_tab = new DialogueTab(m_dialogue_notebook, "Dialogue 1");
     first_tab->SetModelChangedCallback([this]() { RefreshTreeMarks(); });
     m_dialogue_notebook->AddPage(first_tab, first_tab->GetTabTitle(), true);
+
+    // Connect the tab to the default (first available) model right away
+    // instead of waiting for the first message: the tab then shows the
+    // connected LLM in its caption immediately, and once activated its
+    // Models/Rules tree check marks (including the default.txt rules the
+    // engine installs for a fresh client) are derived from real state.
+    // A silent no-op when no model connections exist yet.
+    first_tab->ConnectDefaultModel();
+
     RebuildWindowMenu();
+
+    // Show the instructions first: the Welcome tab opens in front, the
+    // already-created "Dialogue 1" waits one tab to the right (the setup
+    // dialog is not disturbed - it belongs to tab activation, not creation).
+    m_dialogue_notebook->SetSelection(0);
 
     // wxAUI panes: left = sidebar (Project / Models / Rules tabs), center = dialogue tabs
     wxAuiPaneInfo pane_left;
@@ -419,8 +442,15 @@ void MainFrame::OnNewDialogue(wxCommandEvent &)
     DialogueTab *tab = new DialogueTab(m_dialogue_notebook, label);
     tab->SetModelChangedCallback([this]() { RefreshTreeMarks(); });
     // GetTabTitle() = base label, plus the connected model's name once the
-    // tab connects (currently only later, via lazy first-send / Set model)
+    // tab connects; ConnectDefaultModel() runs while the page is already
+    // in the notebook, so the caption updates immediately and the default
+    // model + default.txt rules are visible in the trees on activation.
     m_dialogue_notebook->AddPage(tab, tab->GetTabTitle(), true);
+
+    // Show the connected LLM from birth (see CreateLayout(): a no-op when
+    // no model connections exist, and never overriding an explicit choice)
+    tab->ConnectDefaultModel();
+
     RebuildWindowMenu();
 }
 

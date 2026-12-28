@@ -40,6 +40,8 @@ add_executable(${PSITTACULA_GUI_NAME} WIN32
     ${SRC_DIR}/markdown_renderer.cpp
     ${SRC_DIR}/dialogue_tab.h
     ${SRC_DIR}/dialogue_tab.cpp
+    ${SRC_DIR}/welcome_tab.h
+    ${SRC_DIR}/welcome_tab.cpp
     ${SRC_DIR}/file_editor_tab.h
     ${SRC_DIR}/file_editor_tab.cpp
     ${SRC_DIR}/app.h

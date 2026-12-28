@@ -61,10 +61,23 @@ namespace gui {
 
             void OnItemExpanding(wxTreeEvent &event);
 
+            // Separator/case-insensitive comparison key for a path: tree item
+            // paths and mark paths come from different producers (the tree
+            // string-concatenates its root, WorkingDir::GetModelsList()
+            // returns iterator forms) so they can disagree on '/' vs '\\'
+            // ("...Psittacula/models\gpt.txt" vs "...Psittacula\models\GPT.txt").
+            // lexically_normal() also folds '/' to the platform separator on
+            // Windows; that canonical form is the comparison key.
+            static std::wstring MakePathKey(const wxString &path);
+
             wxString m_root_path;
 
             // Paths currently badged with the check-mark overlay
             std::vector<wxString> m_marked_paths;
+
+            // MakePathKey() of every entry in m_marked_paths (kept in lockstep
+            // by SetMarkedPaths()), so per-item matching needs no re-normalization
+            std::vector<std::wstring> m_marked_keys;
 
             wxDECLARE_EVENT_TABLE();
     };
