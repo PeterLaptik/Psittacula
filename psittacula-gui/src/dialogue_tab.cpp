@@ -935,6 +935,21 @@ void DialogueTab::AppendOrigin(const std::string &text, console::TextOrigin orig
 
     wxString wx_text = wxString::FromUTF8(text.c_str(), text.size());
 
+    // console::write_splitter() sends a long "-----" line. Plain-text
+    // consoles just print it, but in the Markdown source a dash run glued
+    // to the line above turns that line into a setext H2 heading (huge
+    // font) - DialogueBody::FromJsonString() writes messages and splitters
+    // back-to-back exactly like that when restoring a dialogue. Emit a
+    // standalone thematic break (blank lines around it) instead: it
+    // renders as a horizontal rule and can never become a heading.
+    if (origin == console::TextOrigin::splitter)
+    {
+        CloseOpenSpan();
+        m_markdown_source << "\n\n---\n\n";
+        m_current_origin = origin;
+        return;
+    }
+
     // Non-"normal"/"machine" origins (reasoning, tools, system, error) are
     // wrapped in a <span> with a dedicated CSS class so they are visually
     // distinct from the main dialogue text; see markdown_renderer's style.
