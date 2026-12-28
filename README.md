@@ -128,7 +128,7 @@ A toolbar above the dialogue area acts on the currently active (selected) dialog
 | **Save** | Saves the active tab's full dialogue state (JSON body, via `AiClient::GetDialogueBody()`) to a file — same effect as the TUI's `/dump`, so it can later be reopened with **Open**. |
 | **Export** | Exports the active tab's rendered conversation (the Markdown actually shown in the history view) to a `.md` file, for reading/sharing — one-way, not meant to be reopened with **Open**. |
 | *(separator)* | |
-| **Show reasoning** | A toggle button: shows/hides the model's reasoning text in the active tab's history view without discarding it (toggling back on needs no re-query). Its checked state follows whichever dialogue tab is currently selected. |
+| **Show reasoning** | A toggle button: shows/hides the model's reasoning text in the active tab's history view without discarding it (toggling back on needs no re-query). Its checked state follows whichever dialogue tab is currently selected. Reasoning is hidden by default on start-up. |
 
 Each dialogue tab also has **Clear** and **Compress** buttons next to Send/Stop (both ask for
 confirmation, and both refuse while a query is running):
@@ -138,6 +138,11 @@ confirmation, and both refuse while a query is running):
 - **Compress** — asks the model to summarize the older history into a compact summary, keeping
   the last messages in full (same effect as the TUI's `/compress`). Sends a request to the model
   and may take a while.
+
+The chat history and the message input are separated by a draggable splitter: drag it to make
+the input box taller or shorter (double-clicking the sash restores the default height). The
+chosen input height is remembered and shared by all dialogue tabs; resizing the window grows
+or shrinks the history view and leaves the input's height unchanged.
 
 Right-clicking a file in the Project tab offers a **"Read"** entry that adds a
 `Read <full path>` line into the active dialogue tab's message input, ready to review and send

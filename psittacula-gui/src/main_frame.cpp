@@ -263,7 +263,7 @@ void MainFrame::CreateToolBar()
         "Show / hide reasoning text in the active tab",
         wxITEM_CHECK
     );
-    m_tool_bar->ToggleTool(ID_ToggleReasoning, true);
+    m_tool_bar->ToggleTool(ID_ToggleReasoning, false);
 
     m_tool_bar->Realize();
 

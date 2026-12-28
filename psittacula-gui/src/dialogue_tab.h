@@ -17,6 +17,8 @@ class wxHtmlWindow;
 class wxTextCtrl;
 class wxButton;
 class wxStaticText;
+class wxSplitterWindow;
+class wxSplitterEvent;
 
 namespace gui {
 
@@ -27,10 +29,16 @@ namespace gui {
     /// interactively, similar in spirit to psittacula-tui's App.
     ///
     /// Model selection: the first model connection file found by
-    /// WorkingDir::GetModelsList() is loaded lazily, on the first message
-    /// sent from this tab (see the "Models" sidebar tab to manage
-    /// connection files). This keeps the first interactive version simple;
-    /// a model picker can be added later.
+    /// WorkingDir::GetModelsList() is loaded eagerly right after the tab is
+    /// created (see ConnectDefaultModel() and MainFrame's creation sites),
+    /// with the lazy EnsureClient() path kept as a fallback.
+    ///
+    /// Layout: the tab body is a vertical splitter (see BuildUi()) - the
+    /// history view lives in the upper pane, the status line + input row in
+    /// the lower one. Dragging the sash resizes the dialogue input box
+    /// (double-clicking the sash returns it to the default height); the
+    /// chosen height is persisted in the wx config and shared by all
+    /// dialogue tabs.
     ///
     /// Threading: AiClient::SendUserMessage() runs blocking network I/O and
     /// streams output by calling into the console:: free functions (and
@@ -47,6 +55,18 @@ namespace gui {
     class DialogueTab : public wxPanel, public console::TextReceiver
     {
         public:
+            // Default height (px) of the lower splitter pane - the status
+            // line plus the dialogue input row (the input itself is a few
+            // px shorter). Double-clicking the splitter sash restores it.
+            static const int kDefaultInputHeight = 96;
+            // Guard against a garbage config storing a uselessly
+            // thin/unusable input pane: restored heights below this are
+            // replaced by kDefaultInputHeight
+            static const int kMinInputHeight = 56;
+            // Cap for a restored height: a pane taller than this would
+            // starve the history view after e.g. a font/DPI change
+            static const int kMaxInputHeight = 520;
+
             DialogueTab(wxWindow *parent, const wxString &label);
 
             ~DialogueTab() override;
@@ -180,6 +200,19 @@ namespace gui {
             void OnCompressClicked(wxCommandEvent &event);
             void OnInputKeyDown(wxKeyEvent &event);
 
+            // Sash released / dragged (live update on): persist the chosen
+            // lower-pane (input box) height for all dialogue tabs
+            void OnSplitterSashChanged(wxSplitterEvent &event);
+            // Sash double-clicked: restore the default input height
+            void OnSplitterDoubleClick(wxSplitterEvent &event);
+
+            // Persists the current lower-pane height in the wx config
+            // (shared by all dialogue tabs)
+            void SaveSplitPosition() const;
+            // The persisted lower-pane height, or kDefaultInputHeight when
+            // nothing (sane) is stored
+            static int LoadSplitPosition();
+
             // Picks up the first available model connection on first use
             void EnsureClient();
 
@@ -236,6 +269,7 @@ namespace gui {
             void UpdateNotebookPageTitle();
 
             wxHtmlWindow *m_history = nullptr;
+            wxSplitterWindow *m_splitter = nullptr;
             wxTextCtrl *m_input = nullptr;
             wxButton *m_send_button = nullptr;
             wxButton *m_stop_button = nullptr;
@@ -261,7 +295,7 @@ namespace gui {
 
             // Whether "reasoning"-origin text is currently shown in the
             // history view; see SetReasoningVisible()/RenderHistory().
-            bool m_show_reasoning = true;
+            bool m_show_reasoning = false;
 
             std::thread m_query_thread;
             std::atomic<bool> m_query_running{false};

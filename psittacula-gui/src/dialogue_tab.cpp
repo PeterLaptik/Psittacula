@@ -7,6 +7,9 @@
 #include <wx/html/htmlwin.h>
 #include <wx/textctrl.h>
 #include <wx/button.h>
+#include <wx/panel.h>
+#include <wx/splitter.h>
+#include <wx/config.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
 #include <wx/msgdlg.h>
@@ -80,12 +83,25 @@ DialogueTab::~DialogueTab()
 
 void DialogueTab::BuildUi(const wxString &label)
 {
-    wxBoxSizer *sizer = new wxBoxSizer(wxVERTICAL);
+    // Root layout: one vertical splitter - the history view in the upper
+    // pane, the status line + input row in the lower one. Dragging the
+    // sash resizes the input box; the sash gravity keeps the input height
+    // steady while the tab itself is resized (the extra/lost space goes to
+    // the history view).
+    m_splitter = new wxSplitterWindow(
+        this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+        wxSP_LIVE_UPDATE | wxSP_3DSASH
+    );
+    m_splitter->SetMinimumPaneSize(kMinInputHeight); // keeps the input pane usable
+    // Sash gravity 1.0: when the tab itself is resized, the whole size
+    // delta goes to the first (history) pane - the sash keeps its distance
+    // from the bottom edge, so the input box keeps its height.
+    m_splitter->SetSashGravity(1.0);
 
     // History view: renders the accumulated dialogue as Markdown -> HTML
     // (see markdown_renderer.h)
     m_history = new wxHtmlWindow(
-        this, wxID_ANY,
+        m_splitter, wxID_ANY,
         wxDefaultPosition, wxDefaultSize,
         wxHW_SCROLLBAR_AUTO
     );
@@ -95,39 +111,51 @@ void DialogueTab::BuildUi(const wxString &label)
     );
     RenderHistory();
 
+    // Lower pane: status line above the input row
+    wxPanel *input_pane = new wxPanel(m_splitter, wxID_ANY);
+
     // Status line: context usage / token stats (RefreshStatus), shown
     // above the input box
-    m_status_label = new wxStaticText(this, wxID_ANY, wxEmptyString);
+    m_status_label = new wxStaticText(input_pane, wxID_ANY, wxEmptyString);
 
+    // The default (-1) height is replaced by the splitter below: the input
+    // box grows/shrinks with the sash, and its saved size is restored here
     m_input = new wxTextCtrl(
-        this, wxID_ANY, wxEmptyString,
-        wxDefaultPosition, wxSize(-1, 64),
+        input_pane, wxID_ANY, wxEmptyString,
+        wxDefaultPosition, wxDefaultSize,
         wxTE_MULTILINE | wxTE_PROCESS_ENTER | wxTE_PROCESS_TAB
     );
     m_input->SetHint("Type a message... (Ctrl+Enter to send)");
 
-    m_send_button = new wxButton(this, wxID_ANY, "Send");
-    m_stop_button = new wxButton(this, wxID_ANY, "Stop");
+    m_send_button = new wxButton(input_pane, wxID_ANY, "Send");
+    m_stop_button = new wxButton(input_pane, wxID_ANY, "Stop");
     m_stop_button->Enable(false);
-    m_clear_button = new wxButton(this, wxID_ANY, "Clear");
-    m_compress_button = new wxButton(this, wxID_ANY, "Compress");
+    m_clear_button = new wxButton(input_pane, wxID_ANY, "Clear");
+    m_compress_button = new wxButton(input_pane, wxID_ANY, "Compress");
 
     wxBoxSizer *buttons_sizer = new wxBoxSizer(wxVERTICAL);
     buttons_sizer->Add(m_send_button, 0, wxEXPAND | wxBOTTOM, 4);
-    buttons_sizer->Add(m_stop_button, 0, wxEXPAND | wxBOTTOM, 4);
-    // Extra space so Clear/Compress are visually separated from Send/Stop:
-    // they are context-admin actions rather than part of the send flow
-    buttons_sizer->Add(m_clear_button, 0, wxEXPAND | wxBOTTOM, 10);
+    buttons_sizer->Add(m_stop_button, 0, wxEXPAND | wxBOTTOM, 10);
+    buttons_sizer->Add(m_clear_button, 0, wxEXPAND | wxBOTTOM, 4);
     buttons_sizer->Add(m_compress_button, 0, wxEXPAND);
 
     wxBoxSizer *input_sizer = new wxBoxSizer(wxHORIZONTAL);
     input_sizer->Add(m_input, 1, wxEXPAND | wxRIGHT, 4);
     input_sizer->Add(buttons_sizer, 0, wxEXPAND);
 
-    sizer->Add(m_history, 1, wxEXPAND | wxALL, 4);
-    sizer->Add(m_status_label, 0, wxEXPAND | wxLEFT | wxRIGHT, 4);
-    sizer->Add(input_sizer, 0, wxEXPAND | wxALL, 4);
+    wxBoxSizer *pane_sizer = new wxBoxSizer(wxVERTICAL);
+    pane_sizer->Add(m_status_label, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 4);
+    pane_sizer->Add(input_sizer, 1, wxEXPAND | wxALL, 4);
+    input_pane->SetSizer(pane_sizer);
 
+    // Split and size the input pane: a *negative* sash position passed to
+    // SplitHorizontally() means "height of the lower pane" - so the input
+    // pane gets exactly the persisted (clamped) or default height, with no
+    // manual sash math needed.
+    m_splitter->SplitHorizontally(m_history, input_pane, -LoadSplitPosition());
+
+    wxBoxSizer *sizer = new wxBoxSizer(wxVERTICAL);
+    sizer->Add(m_splitter, 1, wxEXPAND | wxALL, 4);
     SetSizer(sizer);
 
     m_send_button->Bind(wxEVT_BUTTON, &DialogueTab::OnSendClicked, this);
@@ -135,6 +163,67 @@ void DialogueTab::BuildUi(const wxString &label)
     m_clear_button->Bind(wxEVT_BUTTON, &DialogueTab::OnClearClicked, this);
     m_compress_button->Bind(wxEVT_BUTTON, &DialogueTab::OnCompressClicked, this);
     m_input->Bind(wxEVT_KEY_DOWN, &DialogueTab::OnInputKeyDown, this);
+
+    m_splitter->Bind(wxEVT_SPLITTER_SASH_POS_CHANGED, &DialogueTab::OnSplitterSashChanged, this);
+    m_splitter->Bind(wxEVT_SPLITTER_DOUBLECLICKED, &DialogueTab::OnSplitterDoubleClick, this);
+}
+
+void DialogueTab::OnSplitterSashChanged(wxSplitterEvent &event)
+{
+    event.Skip();
+
+    if (!m_splitter)
+        return;
+
+    SaveSplitPosition();
+}
+
+void DialogueTab::OnSplitterDoubleClick(wxSplitterEvent &event)
+{
+    // Double-clicking the sash restores the default input-box height
+    // (instead of wx's default collapse/open behavior, which would leave
+    // this tab without a usable input).
+    event.Skip();
+
+    if (!m_splitter)
+        return;
+
+    // Negative SetSashPosition... not an option; the position counts from
+    // the top, so: pos = total - sash size - desired lower-pane height
+    m_splitter->SetSashPosition(
+        m_splitter->GetClientSize().GetHeight() - m_splitter->GetSashSize() - kDefaultInputHeight);
+    SaveSplitPosition();
+}
+
+void DialogueTab::SaveSplitPosition() const
+{
+    if (!m_splitter)
+        return;
+
+    const int input_height =
+        m_splitter->GetClientSize().GetHeight() - m_splitter->GetSashSize() - m_splitter->GetSashPosition();
+    if (input_height < 0)
+        return; // transient geometry during construction/teardown
+
+    wxConfigBase *config = wxConfigBase::Get();
+    if (!config)
+        return;
+
+    config->Write("DialogueTab_InputHeight", input_height);
+    config->Flush();
+}
+
+int DialogueTab::LoadSplitPosition()
+{
+    wxConfigBase *config = wxConfigBase::Get(false);
+    if (!config)
+        return kDefaultInputHeight;
+
+    const int stored = config->ReadLong("DialogueTab_InputHeight", kDefaultInputHeight);
+    if (stored < kMinInputHeight || stored > kMaxInputHeight)
+        return kDefaultInputHeight;
+
+    return stored;
 }
 
 void DialogueTab::EnsureClient()

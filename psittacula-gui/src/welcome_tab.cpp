@@ -82,7 +82,7 @@ void WelcomeTab::BuildUi()
 
     // Reasoning spans never occur on this page; pass the same default the
     // dialogue tabs use so the CSS matches their look exactly.
-    m_history->SetPage(RenderMarkdownToHtml(wxString::FromUTF8(kWelcomeMarkdown), true));
+    m_history->SetPage(RenderMarkdownToHtml(wxString::FromUTF8(kWelcomeMarkdown), false));
 
     sizer->Add(m_history, 1, wxEXPAND | wxALL, 4);
     SetSizer(sizer);
