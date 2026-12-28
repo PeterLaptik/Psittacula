@@ -97,6 +97,7 @@ namespace gui {
             // re-points WorkingDir's sandbox, so the agent's file tools follow)
             // at the chosen directory.
             void OnChooseProjectDir(wxCommandEvent &event);
+            void OnRescanProjectDir(wxCommandEvent &event);
 
             // Project tree: right-click a *file* offers a "Read" entry, which
             // adds a "Read <path>" line into the active dialogue tab's input
@@ -235,6 +236,7 @@ namespace gui {
         ID_ExportDialogue,
         ID_ToggleReasoning,
         ID_ChooseProjectDir,
+        ID_RescanProjectDir,
         ID_ReadFile,
         ID_CreateModel,
         ID_CloseTab,

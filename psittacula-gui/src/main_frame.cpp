@@ -137,6 +137,7 @@ wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_MENU(ID_CreateRule, MainFrame::OnCreateRule)
     EVT_MENU(ID_LoadSkill, MainFrame::OnLoadSkill)
     EVT_MENU(ID_ChooseProjectDir, MainFrame::OnChooseProjectDir)
+    EVT_MENU(ID_RescanProjectDir, MainFrame::OnRescanProjectDir)
     EVT_MENU(ID_ReadFile, MainFrame::OnReadFile)
     EVT_MENU(ID_CreateModel, MainFrame::OnCreateModel)
     EVT_TOOL(ID_NewDialogue, MainFrame::OnNewDialogue)
@@ -543,6 +544,14 @@ void MainFrame::OnProjectTreeContextMenu(wxTreeEvent &event)
             "Choose project directory...",
             "Pick a new project (sandbox) directory"
         );
+        // Reload the tree from disk: files created/removed outside this
+        // window (or by the agent's file tools) do not appear or disappear
+        // in the lazily populated tree until it is re-read.
+        menu.Append(
+            ID_RescanProjectDir,
+            "Rescan",
+            "Re-read the project directory contents from disk"
+        );
     }
     else if (!m_project_tree->IsItemDir(item))
     {
@@ -586,6 +595,15 @@ void MainFrame::OnChooseProjectDir(wxCommandEvent &)
     m_project_tree->SetRootPath(new_path);
 
     SetStatusText(new_path);
+}
+
+void MainFrame::OnRescanProjectDir(wxCommandEvent &)
+{
+    // Full re-read of the current project directory; SetRootPath() keeps
+    // the root, marks are re-applied (compare the Models tree check-marks,
+    // which survived the same call during directory switches).
+    m_project_tree->Rescan();
+    SetStatusText(m_project_tree->GetRootPath());
 }
 
 void MainFrame::OnReadFile(wxCommandEvent &)

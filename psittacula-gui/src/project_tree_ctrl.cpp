@@ -154,6 +154,14 @@ void ProjectTreeCtrl::SetRootPath(const wxString &root_path)
     PopulateRoot();
 }
 
+void ProjectTreeCtrl::Rescan()
+{
+    // Same machinery as re-rooting, keeping the current root: the whole
+    // tree is discarded and re-read from disk (deeper levels re-populate
+    // lazily on the next expansion, as usual).
+    SetRootPath(m_root_path);
+}
+
 void ProjectTreeCtrl::PopulateRoot()
 {
     if (m_root_path.IsEmpty())

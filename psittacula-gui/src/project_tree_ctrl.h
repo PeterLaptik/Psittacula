@@ -27,6 +27,12 @@ namespace gui {
             /// Re-roots the tree at a new project directory, discarding the old tree.
             void SetRootPath(const wxString &root_path);
 
+            /// Re-reads the tree contents from disk at the current root
+            /// (discard-and-rebuild; expansion states are not preserved,
+            /// check-mark badges are re-applied from the current set).
+            /// Used by the Project tab root's "Rescan" popup entry.
+            void Rescan();
+
             /// Full absolute path of the currently selected item, or an empty
             /// string if nothing is usefully selected.
             wxString GetSelectedPath() const;
