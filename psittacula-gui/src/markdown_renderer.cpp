@@ -4,19 +4,49 @@
 
 #include <wx/settings.h> // wxSystemSettings: default GUI font
 #include <wx/font.h>     // wxFont::GetPointSize
+#include <wx/config.h>   // wxConfigBase: persisted zoom
 
 #include <cctype>
 #include <string>
 
 namespace gui {
 
+int GetDialogueFontSizeDelta()
+{
+    wxConfigBase *config = wxConfigBase::Get(false);
+    if (!config)
+        return kDefaultDialogueFontSizeDelta;
+
+    const long stored = config->ReadLong(
+        "Dialogue_FontSizeDelta", kDefaultDialogueFontSizeDelta);
+    if (stored < kMinDialogueFontSizeDelta || stored > kMaxDialogueFontSizeDelta)
+        return kDefaultDialogueFontSizeDelta;
+
+    return static_cast<int>(stored);
+}
+
+void SetDialogueFontSizeDelta(int delta)
+{
+    if (delta < kMinDialogueFontSizeDelta)
+        delta = kMinDialogueFontSizeDelta;
+    if (delta > kMaxDialogueFontSizeDelta)
+        delta = kMaxDialogueFontSizeDelta;
+
+    wxConfigBase *config = wxConfigBase::Get();
+    if (config)
+    {
+        config->Write("Dialogue_FontSizeDelta", static_cast<long>(delta));
+        config->Flush();
+    }
+}
+
 int DialogueFontSizePt()
 {
     // The dialogue input box inherits exactly this system font by
     // default, so input and history text stay the same size by
-    // construction (see kDialogueFontSizeDelta).
+    // construction (see kDefaultDialogueFontSizeDelta).
     return wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT).GetPointSize()
-        + kDialogueFontSizeDelta;
+        + GetDialogueFontSizeDelta();
 }
 
 namespace {

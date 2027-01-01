@@ -51,6 +51,15 @@ namespace gui {
             void OnExit(wxCommandEvent &event);
             void OnNewDialogue(wxCommandEvent &event);
             void OnAbout(wxCommandEvent &event);
+
+            // Shared implementation of the zoom actions: adjusts the
+            // persisted delta, pushes the new size into every open
+            // dialogue tab and reports the result in the status bar
+            void ChangeDialogueZoom(int delta_change);
+            void OnZoomIn(wxCommandEvent &event);
+            void OnZoomOut(wxCommandEvent &event);
+            void OnZoomReset(wxCommandEvent &event);
+            void OnShowWelcome(wxCommandEvent &event);
             void OnTreeSelectionChanged(wxTreeEvent &event);
 
             // Rules tree: double-click on a rule file opens it in a
@@ -241,7 +250,11 @@ namespace gui {
         ID_CreateModel,
         ID_CloseTab,
         ID_CreateRule,
-        ID_LoadSkill
+        ID_LoadSkill,
+        ID_ZoomIn,
+        ID_ZoomOut,
+        ID_ZoomReset,
+        ID_ShowWelcome
     };
 
 } // namespace gui

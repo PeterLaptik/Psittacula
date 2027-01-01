@@ -65,7 +65,9 @@ namespace gui {
             // Default height (px) of the lower splitter pane - the status
             // line plus the dialogue input row (the input itself is a few
             // px shorter). Double-clicking the splitter sash restores it.
-            static const int kDefaultInputHeight = 96;
+            // Raised from the original 96 px: roomier default for the
+            // larger dialogue fonts.
+            static const int kDefaultInputHeight = 140;
             // Guard against a garbage config storing a uselessly
             // thin/unusable input pane: restored heights below this are
             // replaced by kDefaultInputHeight
@@ -73,12 +75,6 @@ namespace gui {
             // Cap for a restored height: a pane taller than this would
             // starve the history view after e.g. a font/DPI change
             static const int kMaxInputHeight = 520;
-
-            // Point-size delta applied to the dialogue input box's font
-            // and to the rendered history font (markdown_renderer.h):
-            // keeps the system font family, just renders both text
-            // surfaces a bit larger.
-            static const int kInputFontSizeDelta = kDialogueFontSizeDelta;
 
             // Streaming render throttle: wxHtmlWindow::SetPage() re-parses
             // the whole accumulated Markdown, so re-rendering on every
@@ -177,6 +173,25 @@ namespace gui {
             void SetReasoningVisible(bool visible);
 
             bool IsReasoningVisible() const { return m_show_reasoning; }
+
+            /// Larger than the system default: history text and the input
+            /// box use the same size (system font + the persisted
+            /// kDialogueFontSizeDelta; see ApplyZoom() and
+            /// markdown_renderer.h). Called after BuildUi() computes it.
+            void UpdateTextSizes();
+
+            // Uniform, non-destructive re-apply of the current effective
+            // font size (GetDialogueFontSizeDelta()): history re-render +
+            // input/confirm-caption font refresh. Idempotent, safe any
+            // time after BuildUi(); used at construction and by
+            // MainFrame's toolbar zoom buttons (which push the new size
+            // into every open dialogue tab).
+            void ApplyZoom();
+
+            // Friendly description of the current (clamped) effective
+            // size for status-bar feedback, e.g. "14 pt" or
+            // "16 pt (delta 4, max)"
+            static wxString DescribeZoom();
 
             /// Called (by MainFrame) whenever this tab's state that the
             /// frame derives decorations from may have changed: a model is

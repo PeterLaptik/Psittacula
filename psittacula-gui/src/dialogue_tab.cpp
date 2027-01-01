@@ -56,10 +56,66 @@ namespace {
 
 } // namespace
 
+void DialogueTab::UpdateTextSizes()
+{
+    // History: the base font of the wxHTML renderer. The stylesheet's
+    // body{font-size:...} rule is only a best-effort hint (wxHTML's CSS
+    // support is minimal and not guaranteed); SetStandardFonts() is the
+    // renderer's own, reliable knob for the same value, so both paths
+    // agree on the size. Has to be (re)applied before the re-render.
+    // (Also works while render suppression is active - the guard inside
+    // RenderHistory() re-delivers the new size with the next render.)
+    m_history->SetStandardFonts(DialogueFontSizePt());
+    RenderHistory();
+
+    // Input box: rebuild its font with the new effective size
+    wxFont input_font = m_input->GetFont();
+    input_font.SetPointSize(DialogueFontSizePt());
+    m_input->SetFont(input_font);
+
+    // The confirm overlay's caption follows along (a child wxStaticText
+    // of the panel; the panel itself is created lazily and may be absent)
+    if (m_confirm_panel)
+    {
+        for (wxWindow *child : m_confirm_panel->GetChildren())
+        {
+            if (auto *caption = dynamic_cast<wxStaticText *>(child))
+            {
+                wxFont caption_font = caption->GetFont();
+                caption_font.SetPointSize(DialogueFontSizePt());
+                caption->SetFont(caption_font);
+                caption->Refresh();
+            }
+        }
+    }
+}
+
+void DialogueTab::ApplyZoom()
+{
+    // MainFrame's zoom handlers push the persisted size into every open
+    // tab (this method), so no fan-out callback is needed here.
+    UpdateTextSizes();
+}
+
+wxString DialogueTab::DescribeZoom()
+{
+    const int delta = GetDialogueFontSizeDelta();
+    if (delta == kDefaultDialogueFontSizeDelta)
+        return wxString::Format("%d pt", DialogueFontSizePt());
+
+    return wxString::Format(
+        "%d pt (delta %d%s)",
+        DialogueFontSizePt(), delta,
+        delta == kMinDialogueFontSizeDelta ? ", min" :
+        delta == kMaxDialogueFontSizeDelta ? ", max" : ""
+    );
+}
+
 DialogueTab::DialogueTab(wxWindow *parent, const wxString &label)
     : wxPanel(parent, wxID_ANY), m_base_label(label)
 {
     BuildUi(label);
+    UpdateTextSizes();
 }
 
 // RAII guard for bulk history updates (dialogue restore, compression,
@@ -165,11 +221,11 @@ void DialogueTab::BuildUi(const wxString &label)
     );
     m_input->SetHint("Type a message... (Ctrl+Enter to send)");
 
-    // Larger than the system default: this is the tab's primary text
-    // field, typed into the most. The system font family is kept, only
-    // the point size is bumped (see kInputFontSizeDelta).
+    // Dialogue text size: the same point size the history view renders
+    // with (system default GUI font + the persisted zoom delta; see
+    // DialogueFontSizePt() in markdown_renderer.h and ApplyZoom()).
     wxFont input_font = m_input->GetFont();
-    input_font.SetPointSize(input_font.GetPointSize() + kInputFontSizeDelta);
+    input_font.SetPointSize(DialogueFontSizePt());
     m_input->SetFont(input_font);
 
     m_send_button = new wxButton(input_pane, wxID_ANY, "Send");

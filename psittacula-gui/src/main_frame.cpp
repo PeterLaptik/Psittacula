@@ -141,11 +141,18 @@ wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_MENU(ID_RescanProjectDir, MainFrame::OnRescanProjectDir)
     EVT_MENU(ID_ReadFile, MainFrame::OnReadFile)
     EVT_MENU(ID_CreateModel, MainFrame::OnCreateModel)
+    EVT_MENU(ID_ZoomIn, MainFrame::OnZoomIn)
+    EVT_MENU(ID_ZoomOut, MainFrame::OnZoomOut)
+    EVT_MENU(ID_ZoomReset, MainFrame::OnZoomReset)
+    EVT_MENU(ID_ShowWelcome, MainFrame::OnShowWelcome)
     EVT_TOOL(ID_NewDialogue, MainFrame::OnNewDialogue)
     EVT_TOOL(ID_OpenDialogue, MainFrame::OnOpenDialogue)
     EVT_TOOL(ID_SaveDialogue, MainFrame::OnSaveDialogue)
     EVT_TOOL(ID_ExportDialogue, MainFrame::OnExportDialogue)
     EVT_TOOL(ID_ToggleReasoning, MainFrame::OnToggleReasoning)
+    EVT_TOOL(ID_ZoomIn, MainFrame::OnZoomIn)
+    EVT_TOOL(ID_ZoomOut, MainFrame::OnZoomOut)
+    EVT_TOOL(ID_ShowWelcome, MainFrame::OnShowWelcome)
     EVT_TREE_SEL_CHANGED(wxID_ANY, MainFrame::OnTreeSelectionChanged)
     // Note: no class-wide EVT_TREE_ITEM_ACTIVATED here - the editor-opening
     // activation belongs to the Rules tree only, and it is bound per instance
@@ -213,7 +220,19 @@ void MainFrame::CreateMenuBar()
         "Close the active dialogue/editor tab (will offer to save unsaved editor edits)");
     menu_window->AppendSeparator();
 
+    // Dialogue text zoom, also available via the toolbar +/- buttons
+    wxMenu *menu_view = new wxMenu();
+    menu_view->Append(ID_ZoomIn, "Zoom &in\tCtrl++",
+        "Increase the dialogue font size (history and input)");
+    menu_view->Append(ID_ZoomOut, "Zoom &out\tCtrl+-",
+        "Decrease the dialogue font size (history and input)");
+    menu_view->Append(ID_ZoomReset, "Zoom &reset\tCtrl+0",
+        "Restore the default dialogue font size");
+
     wxMenu *menu_help = new wxMenu();
+    menu_help->Append(ID_ShowWelcome, "&Welcome tab help\tF1",
+        "Show the Welcome tab with usage instructions");
+    menu_help->AppendSeparator();
     menu_help->Append(wxID_ABOUT);
 
     wxMenuBar *menu_bar = new wxMenuBar();
@@ -221,6 +240,7 @@ void MainFrame::CreateMenuBar()
     menu_bar->Append(menu_model, "&Model");
     menu_bar->Append(menu_rules, "&Rules");
     menu_bar->Append(menu_window, "&Window");
+    menu_bar->Append(menu_view, "&View");
     menu_bar->Append(menu_help, "&Help");
 
     SetMenuBar(menu_bar);
@@ -267,6 +287,29 @@ void MainFrame::CreateToolBar()
     );
     m_tool_bar->ToggleTool(ID_ToggleReasoning, false);
 
+    m_tool_bar->AddSeparator();
+
+    // Dialogue text zoom: affects both the history renderer and the
+    // input box of every open dialogue tab (see DialogueTab::ApplyZoom())
+    m_tool_bar->AddTool(
+        ID_ZoomOut, "Zoom out",
+        wxArtProvider::GetBitmap(wxART_MINUS, wxART_TOOLBAR),
+        "Decrease the dialogue font size"
+    );
+    m_tool_bar->AddTool(
+        ID_ZoomIn, "Zoom in",
+        wxArtProvider::GetBitmap(wxART_PLUS, wxART_TOOLBAR),
+        "Increase the dialogue font size"
+    );
+
+    m_tool_bar->AddSeparator();
+
+    m_tool_bar->AddTool(
+        ID_ShowWelcome, "Help",
+        wxArtProvider::GetBitmap(wxART_HELP, wxART_TOOLBAR),
+        "Show the Welcome tab (usage instructions)"
+    );
+
     m_tool_bar->Realize();
 
     wxAuiPaneInfo pane_tool_bar;
@@ -303,8 +346,7 @@ void MainFrame::CreateLayout()
 
     // Start with one empty dialogue tab next to it
     DialogueTab *first_tab = new DialogueTab(m_dialogue_notebook, "Dialogue 1");
-    first_tab->SetModelChangedCallback([this]() { RefreshTreeMarks(); });
-    m_dialogue_notebook->AddPage(first_tab, first_tab->GetTabTitle(), true);
+    first_tab->SetModelChangedCallback([this]() { RefreshTreeMarks(); });    m_dialogue_notebook->AddPage(first_tab, first_tab->GetTabTitle(), true);
 
     // Connect the tab to the default (first available) model right away
     // instead of waiting for the first message: the tab then shows the
@@ -462,6 +504,67 @@ void MainFrame::OnAbout(wxCommandEvent &)
     // plain message box; modal, so the call blocks until it is closed.
     AboutDialogue about(this);
     about.ShowModal();
+}
+
+// Toolbar / View-menu zoom: one shared implementation. The delta is a
+// per-application persisted setting (markdown_renderer.h); the new size
+// is pushed into *every* open dialogue tab.
+void MainFrame::ChangeDialogueZoom(int delta_change)
+{
+    SetDialogueFontSizeDelta(GetDialogueFontSizeDelta() + delta_change);
+
+    if (m_dialogue_notebook)
+    {
+        for (size_t i = 0; i < m_dialogue_notebook->GetPageCount(); ++i)
+        {
+            if (auto *tab = dynamic_cast<DialogueTab *>(m_dialogue_notebook->GetPage(static_cast<int>(i))))
+                tab->ApplyZoom();
+        }
+    }
+
+    SetStatusText(
+        wxString::Format("Dialogue font: %s", DialogueTab::DescribeZoom()),
+        0 // transient status update, no pane number needed for default bar
+    );
+}
+
+void MainFrame::OnZoomIn(wxCommandEvent &)
+{
+    ChangeDialogueZoom(+1);
+}
+
+void MainFrame::OnZoomOut(wxCommandEvent &)
+{
+    ChangeDialogueZoom(-1);
+}
+
+void MainFrame::OnZoomReset(wxCommandEvent &)
+{
+    // Back to the compiled-in default delta
+    ChangeDialogueZoom(kDefaultDialogueFontSizeDelta - GetDialogueFontSizeDelta());
+}
+
+void MainFrame::OnShowWelcome(wxCommandEvent &)
+{
+    // The Welcome tab is the fixed first tab at startup, but tabs can be
+    // reordered/moved (wxAUI tab drag), so it is located by type rather
+    // than by index.
+    for (size_t i = 0; i < m_dialogue_notebook->GetPageCount(); ++i)
+    {
+        if (dynamic_cast<WelcomeTab *>(m_dialogue_notebook->GetPage(static_cast<int>(i))))
+        {
+            m_dialogue_notebook->SetSelection(static_cast<int>(i));
+            return;
+        }
+    }
+
+    // Not open: the Welcome tab can be closed like any other tab (the
+    // notebook's active-tab "x" / the "Close tab" menu entry), so Help
+    // recreates it in its original first position and shows it right
+    // away (InsertPage's select = true).
+    WelcomeTab *welcome = new WelcomeTab(m_dialogue_notebook);
+    m_dialogue_notebook->InsertPage(0, welcome, welcome->GetTabTitle(), true);
+    RebuildWindowMenu();
 }
 
 void MainFrame::OnTreeSelectionChanged(wxTreeEvent &event)
