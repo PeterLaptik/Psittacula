@@ -3,6 +3,7 @@
 
 #include "console_writer.h"
 #include "ai_client.h"
+#include "markdown_renderer.h" // kDialogueFontSizeDelta
 
 #include <wx/panel.h>
 #include <wx/string.h>
@@ -73,10 +74,11 @@ namespace gui {
             // starve the history view after e.g. a font/DPI change
             static const int kMaxInputHeight = 520;
 
-            // Point-size delta applied to the dialogue input box's font:
-            // keeps the system font family, just renders the primary
-            // typed-text field a bit larger.
-            static const int kInputFontSizeDelta = 2;
+            // Point-size delta applied to the dialogue input box's font
+            // and to the rendered history font (markdown_renderer.h):
+            // keeps the system font family, just renders both text
+            // surfaces a bit larger.
+            static const int kInputFontSizeDelta = kDialogueFontSizeDelta;
 
             // Streaming render throttle: wxHtmlWindow::SetPage() re-parses
             // the whole accumulated Markdown, so re-rendering on every

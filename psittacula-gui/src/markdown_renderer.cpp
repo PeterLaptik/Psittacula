@@ -2,10 +2,22 @@
 
 #include <md4c-html.h>
 
+#include <wx/settings.h> // wxSystemSettings: default GUI font
+#include <wx/font.h>     // wxFont::GetPointSize
+
 #include <cctype>
 #include <string>
 
 namespace gui {
+
+int DialogueFontSizePt()
+{
+    // The dialogue input box inherits exactly this system font by
+    // default, so input and history text stay the same size by
+    // construction (see kDialogueFontSizeDelta).
+    return wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT).GetPointSize()
+        + kDialogueFontSizeDelta;
+}
 
 namespace {
 
@@ -77,11 +89,15 @@ namespace {
         }
     }
 
-    // Small, self-contained stylesheet so rendered dialogue text stays
-    // readable without pulling in any external CSS/resources.
-    const char *const kHtmlStyle =
+    // Base point size of the rendered dialogue text: the body font of the
+    // HTML stylesheet below (headings, code blocks and the origin spans
+    // scale off it or inherit it directly). Kept equal to the input-box
+    // font size (see DialogueFontSizePt() in markdown_renderer.h).
+    // A Format template: the single %d is the size computed at render
+    // time.
+    const char *const kHtmlStyleTemplate =
         "<style>"
-        "body{font-family:'Segoe UI',Arial,sans-serif;font-size:10pt;margin:4px;}"
+        "body{font-family:'Segoe UI',Arial,sans-serif;font-size:%dpt;margin:4px;}"
         "h1,h2,h3,h4{margin:6px 0 4px 0;}"
         "p{margin:4px 0;}"
         "code{background:#f0f0f0;padding:1px 4px;border-radius:3px;"
@@ -123,7 +139,8 @@ wxString RenderMarkdownToHtml(const wxString &markdown_text, bool show_reasoning
         StripReasoningSpans(html_body);
 
     wxString html;
-    html << "<html><head>" << kHtmlStyle << "</head><body>"
+    const wxString style = wxString::Format(kHtmlStyleTemplate, DialogueFontSizePt());
+    html << "<html><head>" << style << "</head><body>"
          << wxString::FromUTF8(html_body.c_str(), html_body.size())
          << "</body></html>";
 
