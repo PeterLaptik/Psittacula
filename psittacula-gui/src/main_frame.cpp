@@ -3,6 +3,7 @@
 #include "dialogue_tab.h"
 #include "welcome_tab.h"
 #include "file_editor_tab.h"
+#include "about_dialogue.h"
 
 #include <wx/menu.h>
 #include <wx/msgdlg.h>
@@ -457,13 +458,10 @@ void MainFrame::OnNewDialogue(wxCommandEvent &)
 
 void MainFrame::OnAbout(wxCommandEvent &)
 {
-    wxMessageBox(
-        "Psittacula GUI client\n"
-        "A wxWidgets front-end for the Psittacula AI agent.",
-        "About Psittacula GUI",
-        wxOK | wxICON_INFORMATION,
-        this
-    );
+    // The dedicated About dialogue (about_dialogue.h/.cpp) instead of a
+    // plain message box; modal, so the call blocks until it is closed.
+    AboutDialogue about(this);
+    about.ShowModal();
 }
 
 void MainFrame::OnTreeSelectionChanged(wxTreeEvent &event)
