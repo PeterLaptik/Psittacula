@@ -6,6 +6,7 @@
 
 #include <wx/html/htmlwin.h>
 #include <wx/textctrl.h>
+#include <wx/font.h>
 #include <wx/button.h>
 #include <wx/panel.h>
 #include <wx/splitter.h>
@@ -156,6 +157,13 @@ void DialogueTab::BuildUi(const wxString &label)
         wxTE_MULTILINE | wxTE_PROCESS_ENTER | wxTE_PROCESS_TAB
     );
     m_input->SetHint("Type a message... (Ctrl+Enter to send)");
+
+    // Larger than the system default: this is the tab's primary text
+    // field, typed into the most. The system font family is kept, only
+    // the point size is bumped (see kInputFontSizeDelta).
+    wxFont input_font = m_input->GetFont();
+    input_font.SetPointSize(input_font.GetPointSize() + kInputFontSizeDelta);
+    m_input->SetFont(input_font);
 
     m_send_button = new wxButton(input_pane, wxID_ANY, "Send");
     m_stop_button = new wxButton(input_pane, wxID_ANY, "Stop");

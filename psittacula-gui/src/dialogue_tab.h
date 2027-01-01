@@ -69,6 +69,11 @@ namespace gui {
             // starve the history view after e.g. a font/DPI change
             static const int kMaxInputHeight = 520;
 
+            // Point-size delta applied to the dialogue input box's font:
+            // keeps the system font family, just renders the primary
+            // typed-text field a bit larger.
+            static const int kInputFontSizeDelta = 2;
+
             // Streaming render throttle: wxHtmlWindow::SetPage() re-parses
             // the whole accumulated Markdown, so re-rendering on every
             // streamed chunk costs O(chunks x document) time on the GUI
