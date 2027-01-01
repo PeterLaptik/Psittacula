@@ -109,6 +109,13 @@ DialogueTab::~DialogueTab()
     // event after destruction would touch freed members.
     m_throttle_timer.Stop();
 
+    // Deny a pending AskConfirm() before joining the worker thread:
+    // QueryWorker()'s join would otherwise wait on a worker parked in the
+    // confirm future. (Also takes the confirmation panel, a child window,
+    // down with the tab.)
+    if (m_confirm_visible)
+        FinishConfirm(false);
+
     ReleaseQueryLock();
 }
 
@@ -201,6 +208,13 @@ void DialogueTab::BuildUi(const wxString &label)
     m_clear_button->Bind(wxEVT_BUTTON, &DialogueTab::OnClearClicked, this);
     m_compress_button->Bind(wxEVT_BUTTON, &DialogueTab::OnCompressClicked, this);
     m_input->Bind(wxEVT_KEY_DOWN, &DialogueTab::OnInputKeyDown, this);
+
+    // While an AskConfirm() panel is shown over the input pane, Stop
+    // denies the pending action (and stops the query) instead of leaving
+    // the worker thread parked forever on the confirm's future.
+    m_stop_button->Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent &event) {
+        event.Enable(m_query_running.load());
+    });
 
     // One-shot deferred render for the streamed-text coalescing window
     // (see ScheduleStreamedRender()); before the initial RenderHistory()
@@ -717,6 +731,13 @@ void DialogueTab::OnSendClicked(wxCommandEvent &)
 
 void DialogueTab::OnStopClicked(wxCommandEvent &)
 {
+    // A query parked in AskConfirm() only unblocks when its promise is
+    // resolved: deny the pending action first, so CancelRequest() (which
+    // interrupts the network/LLM part of the turn) is not left racing a
+    // worker thread that is still waiting inside the confirm future.
+    if (m_confirm_visible)
+        FinishConfirm(false);
+
     if (m_client)
         m_client->CancelRequest();
 }
@@ -909,7 +930,8 @@ void DialogueTab::WriteLine(const std::string &message, console::TextOrigin orig
         // Throttled: a full SetPage() per streamed line would freeze the
         // UI (see ScheduleStreamedRender()); one render coalesces the
         // burst, OnQueryFinished() re-renders after the turn regardless.
-        ScheduleStreamedRender();
+        if (origin != console::TextOrigin::reasoning && !m_show_reasoning)
+            ScheduleStreamedRender();
     };
 
     if (wxThread::IsMain())
@@ -925,7 +947,8 @@ void DialogueTab::Write(const std::string &message, console::TextOrigin origin)
         // Throttled exactly like WriteLine(): streamed chunks arrive one
         // at a time via CallAfter(), a per-chunk full re-render of the
         // growing Markdown history stalls the whole interface.
-        ScheduleStreamedRender();
+        if(origin != console::TextOrigin::reasoning && !m_show_reasoning)
+            ScheduleStreamedRender();
     };
 
     if (wxThread::IsMain())
@@ -975,22 +998,139 @@ void DialogueTab::MoveSpinner()
 bool DialogueTab::AskConfirm(const std::string &message)
 {
     // Called from the worker thread (AiClientImpl -> tool execution).
-    // The dialog itself must be shown on the GUI thread; block the worker
-    // thread on a promise/future until the user answers.
+    // Rather than a modal wxMessageBox, a non-modal confirmation panel is
+    // shown over the input pane (in-place choice, see BuildConfirmPanel());
+    // the worker thread still blocks on a future until the user answers,
+    // so no engine-side changes are needed.
     auto promise = std::make_shared<std::promise<bool>>();
     std::future<bool> future = promise->get_future();
 
     wxString wx_message = wxString::FromUTF8(message);
 
     CallAfter([this, wx_message, promise]() {
-        int result = wxMessageBox(
-            wx_message, "Confirm action",
-            wxYES_NO | wxICON_QUESTION, this
-        );
-        promise->set_value(result == wxYES);
+        // A still-queued hop arriving after the wait was already denied
+        // (Stop / tab close): deny immediately instead of resurrecting a
+        // panel for an action the user has already cancelled.
+        if (m_confirm_visible || !m_query_running.load())
+        {
+            promise->set_value(false);
+            return;
+        }
+
+        if (!m_confirm_panel)
+            BuildConfirmPanel();
+
+        ShowConfirmPanel(wx_message, promise);
     });
 
     return future.get();
+}
+
+void DialogueTab::BuildConfirmPanel()
+{
+    // Overlay lives on the splitter's lower pane (covers the status line +
+    // input row while visible). Built lazily at the first AskConfirm() (by
+    // which time BuildUi() has run). Sized manually - not in the pane's
+    // sizer - so showing/hiding never reflows the pane; pane resizes keep
+    // it stretched via OnConfirmPanelResize().
+    wxWindow *host = m_status_label->GetParent();
+
+    m_confirm_panel = new wxPanel(host, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxRAISED_BORDER);
+
+    // Bold caption so the request stands out from the streamed history
+    wxStaticText *caption = new wxStaticText(m_confirm_panel, wxID_ANY, "Confirm the action?");
+    wxFont caption_font = caption->GetFont();
+    caption_font.SetWeight(wxFONTWEIGHT_BOLD);
+    caption->SetFont(caption_font);
+
+    // Readonly: the action text comes from the tool (run_command's shell
+    // command, web_fetch's method/URL); it is editable nowhere.
+    m_confirm_text = new wxTextCtrl(
+        m_confirm_panel, wxID_ANY, wxEmptyString,
+        wxDefaultPosition, wxDefaultSize,
+        wxTE_MULTILINE | wxTE_READONLY
+    );
+
+    // wxBU_EXACTFIT: shrink the buttons to just fit their label (standard
+    // height, no extra themed padding around it)
+    m_confirm_yes_button = new wxButton(m_confirm_panel, wxID_ANY, "Confirm", wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
+    m_confirm_no_button = new wxButton(m_confirm_panel, wxID_ANY, "Dismiss", wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
+
+    // One compact bottom row: the bold prompt on the left, the shrunken
+    // action buttons on the right - the height freed this way goes to the
+    // text box (which is the only expanding element of the overlay).
+    wxBoxSizer *bottom_sizer = new wxBoxSizer(wxHORIZONTAL);
+    bottom_sizer->Add(caption, 1, wxALIGN_CENTER_VERTICAL);
+    bottom_sizer->Add(m_confirm_no_button, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
+    bottom_sizer->Add(m_confirm_yes_button, 0, wxALIGN_CENTER_VERTICAL);
+
+    wxBoxSizer *sizer = new wxBoxSizer(wxVERTICAL);
+    sizer->Add(m_confirm_text, 1, wxEXPAND | wxALL, 4);
+    sizer->Add(bottom_sizer, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
+    m_confirm_panel->SetSizer(sizer);
+
+    // Shortcuts: Ctrl+Enter confirms, Esc denies
+    m_confirm_yes_button->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) { FinishConfirm(true); });
+    m_confirm_no_button->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) { FinishConfirm(false); });
+    m_confirm_text->Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent &event) {
+        if (event.GetKeyCode() == WXK_RETURN && event.GetModifiers() == wxMOD_CONTROL)
+            FinishConfirm(true);
+        else if (event.GetKeyCode() == WXK_ESCAPE)
+            FinishConfirm(false);
+        else
+            event.Skip();
+    });
+
+    host->Bind(wxEVT_SIZE, &DialogueTab::OnConfirmPanelResize, this);
+}
+
+void DialogueTab::ShowConfirmPanel(const wxString &message, std::shared_ptr<std::promise<bool>> promise)
+{
+    // The panel covers everything, including the status line - park the
+    // live stats in the title bar until the choice is made
+    SetLabel(GetTabTitle() + " - Confirm!");
+
+    m_confirm_text->SetValue(message);
+    m_confirm_text->SetInsertionPoint(0);
+
+    m_pending_confirm_promise = promise;
+    m_confirm_visible = true;
+
+    m_confirm_panel->SetSize(wxRect(wxPoint(0, 0), m_status_label->GetParent()->GetClientSize()));
+    m_confirm_panel->Show();
+    m_confirm_panel->Raise();
+    m_confirm_yes_button->SetFocus();
+}
+
+void DialogueTab::FinishConfirm(bool confirmed)
+{
+    // Stale CallAfter()-queued AskConfirm() requests are rejected on
+    // arrival, but double-guard anyway: at most one resolution per shown
+    // panel.
+    if (!m_confirm_visible)
+        return;
+
+    m_confirm_visible = false;
+    m_confirm_panel->Hide();
+    SetLabel(GetTabTitle());
+
+    m_pending_confirm_promise->set_value(confirmed);
+    m_pending_confirm_promise.reset();
+
+    if (!m_query_running.load())
+    {
+        m_input->SetFocus();
+    }
+}
+
+void DialogueTab::OnConfirmPanelResize(wxSizeEvent &event)
+{
+    // Keep the overlay stretched to the whole (input) pane - the panel is
+    // managed by manual geometry, not the host's sizer.
+    event.Skip();
+
+    if (m_confirm_panel && m_confirm_panel->IsShown())
+        m_confirm_panel->SetSize(wxRect(wxPoint(0, 0), event.GetSize()));
 }
 
 void DialogueTab::AppendOrigin(const std::string &text, console::TextOrigin origin)

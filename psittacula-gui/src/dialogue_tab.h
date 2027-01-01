@@ -10,6 +10,7 @@
 #include <wx/timer.h>
 
 #include <atomic>
+#include <future>
 #include <functional>
 #include <memory>
 #include <string>
@@ -48,7 +49,10 @@ namespace gui {
     /// TextReceiver method marshals its actual work onto the GUI thread via
     /// wxWindow::CallAfter(), so wx widgets are only ever touched from the
     /// GUI thread; AskConfirm() blocks the calling (worker) thread on a
-    /// std::future until the GUI thread shows a dialog and the user answers.
+    /// std::future until the GUI thread shows a non-modal confirmation
+    /// panel over the input pane (see BuildConfirmPanel()) and the user
+    /// answers with Confirm/Dismiss (or the tab is closed / Stop pressed,
+    /// which deny the pending action).
     ///
     /// Caveat: console:: has a single process-wide active receiver
     /// (console::set_up_console()), so only one DialogueTab's AiClient can
@@ -219,6 +223,14 @@ namespace gui {
             void OnCompressClicked(wxCommandEvent &event);
             void OnInputKeyDown(wxKeyEvent &event);
 
+            // Non-modal confirmation panel (AskConfirm): builds/shows the
+            // panel over the input pane, resolves the pending confirm and
+            // hides the panel, resizes the panel with its host pane
+            void BuildConfirmPanel();
+            void ShowConfirmPanel(const wxString &message, std::shared_ptr<std::promise<bool>> promise);
+            void FinishConfirm(bool confirmed);
+            void OnConfirmPanelResize(wxSizeEvent &event);
+
             // Sash released / dragged (live update on): persist the chosen
             // lower-pane (input box) height for all dialogue tabs
             void OnSplitterSashChanged(wxSplitterEvent &event);
@@ -327,6 +339,15 @@ namespace gui {
             wxButton *m_compress_button = nullptr;
             wxStaticText *m_status_label = nullptr;
 
+            // Non-modal AskConfirm() panel (see BuildConfirmPanel()):
+            // overlays the lower (input) splitter pane, so the choice is
+            // made in place instead of a modal wxMessageBox. Pointer is
+            // null until the first AskConfirm() builds it (lazily).
+            wxPanel *m_confirm_panel = nullptr;
+            wxTextCtrl *m_confirm_text = nullptr;
+            wxButton *m_confirm_yes_button = nullptr;
+            wxButton *m_confirm_no_button = nullptr;
+
             std::unique_ptr<AiClient> m_client;
             wxString m_model_file_path;
 
@@ -365,6 +386,20 @@ namespace gui {
             bool m_last_render_valid = false;
             size_t m_source_len_at_last_render = 0;
             wxTimer m_throttle_timer;
+
+            // Pending AskConfirm() state (both touched on the GUI thread
+            // only: the promise is parked on the CallAfter() hop in
+            // AskConfirm() and resolved by FinishConfirm()); the flag
+            // doubles as "the confirmation panel is shown". Denial paths:
+            // the Dismiss button, Stop while waiting (finishes the query)
+            // and the destructor's deny-if-pending before Join()-ing the
+            // worker thread.
+            std::shared_ptr<std::promise<bool>> m_pending_confirm_promise;
+
+            // True from ShowConfirmPanel() (panel visible, waiting for the
+            // user's choice) until FinishConfirm() hides it again; guards
+            // FinishConfirm() against stale CallAfter()-queued requests.
+            bool m_confirm_visible = false;
 
             std::thread m_query_thread;
             std::atomic<bool> m_query_running{false};

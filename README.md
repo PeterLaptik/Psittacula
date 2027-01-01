@@ -30,7 +30,8 @@ _______________________________________________________
   project memory: rules, decisions and tasks, and an agent **skills** library (`load_skill`, `read_skill_resource`).
 - **Sandbox**: all file tools and command working directories are confined to the *project
   directory*; escapes are rejected with a `permission_denied` tool error the model can understand.
-- **Confirmation gate**: shell commands always ask (y/n); non-GET web requests ask as well.
+- **Confirmation gate**: shell commands always ask (y/n); non-GET web requests ask as well. In the
+  GUI the confirmation is a non-modal panel.
 - **Undo / redo** for file and directory tools (`/undo`, `/redo`).
 - **Context management**: autosaved dialogue (`logs/dialogue_*.txt`), dump / restore, context
   clearing and **LLM summarization compression** (`/compress`) with tool-result purging.
@@ -384,6 +385,9 @@ Key internal contracts:
   ill-formed byte otherwise makes servers reject the whole request.
 - `AiClientImpl` runs on a worker thread; the UI thread only sets the cancel flag and renders.
   The confirmation dialog is the one deliberate cross-thread handshake (mutex + condition variable).
+  In the GUI the same handshake is expressed as a promise/future: the worker blocks on the future
+  while the confirmation panel waits for the user's choice (Stop or closing the tab resolves it
+  as "denied" so the worker can never be left stranded).
 - Tool responses are JSON strings; parse them with RapidJSON, never by string concatenation.
 - `ProjectMemoryDb` is load - mutate - save per operation: the JSON file
   (`<project>/.psittacula/project_memory.json`) is the source of truth, writes are atomic-ish
