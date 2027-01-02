@@ -470,7 +470,26 @@ void MainFrame::OnClose(wxCloseEvent &event)
         m_closing_confirmed = true;
     }
 
+    // Flag BEFORE UnInit(): destroying the panes fires spurious
+    // EVT_AUINOTEBOOK_PAGE_CHANGED events and tab callbacks (whose
+    // handlers refresh the tree marks); with the flag set, all of those
+    // are no-ops instead of touching windows that are dying right now.
+    m_shutting_down = true;
+
     m_aui_manager.UnInit();
+
+    // UnInit() has destroyed the managed panes (sidebar trees, dialogue
+    // notebook, toolbar). Drop the stale pointers so every existing
+    // "if (!m_xxx) return;" guard stays effective for the remainder of
+    // teardown - including the tab destructor callbacks.
+    m_project_tree = nullptr;
+    m_models_tree = nullptr;
+    m_settings_tree = nullptr;
+    m_skills_tree = nullptr;
+    m_sidebar_notebook = nullptr;
+    m_dialogue_notebook = nullptr;
+    m_tool_bar = nullptr;
+
     event.Skip();
 }
 
@@ -511,6 +530,11 @@ void MainFrame::OnAbout(wxCommandEvent &)
 // is pushed into *every* open dialogue tab.
 void MainFrame::ChangeDialogueZoom(int delta_change)
 {
+    // Zoom buttons are unreachable while the panes are being destroyed;
+    // the guard is for the symmetric-shape of every handler here.
+    if (m_shutting_down)
+        return;
+
     SetDialogueFontSizeDelta(GetDialogueFontSizeDelta() + delta_change);
 
     if (m_dialogue_notebook)
@@ -549,6 +573,9 @@ void MainFrame::OnShowWelcome(wxCommandEvent &)
     // The Welcome tab is the fixed first tab at startup, but tabs can be
     // reordered/moved (wxAUI tab drag), so it is located by type rather
     // than by index.
+    if (!m_dialogue_notebook || m_shutting_down)
+        return;
+
     for (size_t i = 0; i < m_dialogue_notebook->GetPageCount(); ++i)
     {
         if (dynamic_cast<WelcomeTab *>(m_dialogue_notebook->GetPage(static_cast<int>(i))))
@@ -569,6 +596,11 @@ void MainFrame::OnShowWelcome(wxCommandEvent &)
 
 void MainFrame::OnTreeSelectionChanged(wxTreeEvent &event)
 {
+    // Trees are destroyed by AUI UnInit() during shutdown; a selection
+    // event surfacing after their deletion must not dereference them.
+    if (m_shutting_down)
+        return;
+
     // Three ProjectTreeCtrl instances (Project / Models / Settings tabs) share
     // this one handler (EVT_TREE_SEL_CHANGED(wxID_ANY, ...)); pick the path
     // from whichever one raised the event.
@@ -889,7 +921,9 @@ DialogueTab* MainFrame::GetActiveDialogueTab() const
 
 void MainFrame::RefreshTreeMarks()
 {
-    if (!m_models_tree || !m_dialogue_notebook)
+    // Teardown in progress (or already past the point where the panes'
+    // memory went away): never touch the trees from here
+    if (m_shutting_down || !m_models_tree || !m_dialogue_notebook)
         return;
 
     DialogueTab *tab = GetActiveDialogueTab();
@@ -990,6 +1024,14 @@ bool MainFrame::CloseTabByIndex(int index)
 
 void MainFrame::OnDialogueTabClosing(wxAuiNotebookEvent &event)
 {
+    // Spurious event during shutdown (UnInit() destroying the pages):
+    // the shared close flow would re-enter the notebook/trees mid-death.
+    if (m_shutting_down)
+    {
+        event.Veto();
+        return;
+    }
+
     // wxAUI's own "x" on the active tab: run the shared close flow here and
     // veto regardless of the outcome, so wxAUI's default (immediate) page
     // removal never races the undo-survivable close above.
@@ -1468,6 +1510,13 @@ void MainFrame::OnToggleReasoning(wxCommandEvent &event)
 void MainFrame::OnDialogueTabChanged(wxAuiNotebookEvent &event)
 {
     event.Skip();
+
+    // Spurious event during shutdown: UnInit() destroys the panes and
+    // that fires a final page-changed whose handlers would web out into
+    // the trees/tabs being destroyed (use-after-free, the crash showed
+    // up inside ProjectTreeCtrl::SetMarkedPaths()). No is safe now.
+    if (m_shutting_down)
+        return;
 
     // Unmodified editor tabs may have been changed on disk elsewhere (e.g.
     // by the agent's own file tools) - pick the fresh bytes up on switch.

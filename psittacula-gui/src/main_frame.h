@@ -227,6 +227,15 @@ namespace gui {
             // attempt, so the question is not re-raised by a nested close.
             bool m_closing_confirmed = false;
 
+            // True from MainFrame::OnClose() (before the AUI panes are
+            // destroyed) until the end of teardown. wxAUI's UnInit()
+            // synchronously deletes the pane windows en route, which fires
+            // spurious page-changed events and tab-destruction callbacks;
+            // handlers seeing this flag must not touch the sidebar trees
+            // or the notebook (their pointers are dropped right after
+            // UnInit(), so the regular null guards stop them too).
+            bool m_shutting_down = false;
+
             // Extra menu ids for the Window menu's per-tab entries (the
             // entry with id = base + page index activates that page).
             static const int ID_WindowTabBase = wxID_HIGHEST + 1000;
