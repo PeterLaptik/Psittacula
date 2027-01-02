@@ -17,20 +17,21 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
-# wxWidgets dependency (vcpkg port: wxwidgets)
+# wxWidgets dependency
 # Components:
 #  core, base - minimal wx application / windowing (incl. wxTreeCtrl, used by ProjectTreeCtrl)
 #  aui        - wxAUI (dockable panes, wxAuiNotebook) used for the main layout
 #  html       - wxHtmlWindow, used to render Markdown (rendered to HTML via md4c) in dialogue tabs
-find_package(wxWidgets CONFIG REQUIRED COMPONENTS core base aui html)
+find_package(wxWidgets MODULE REQUIRED COMPONENTS core base aui html)
+include(${wxWidgets_USE_FILE})
 
-# md4c dependency (vcpkg port: md4c) - Markdown -> HTML conversion for the
+# md4c dependency - Markdown -> HTML conversion for the
 # dialogue history view (MarkdownRenderer).
 find_package(md4c CONFIG REQUIRED)
 
 set(SRC_DIR ./src)
 
-add_executable(${PSITTACULA_GUI_NAME} WIN32
+set(GUI_SOURCES
     ${SRC_DIR}/main.cpp
     ${SRC_DIR}/main_frame.h
     ${SRC_DIR}/main_frame.cpp
@@ -48,8 +49,13 @@ add_executable(${PSITTACULA_GUI_NAME} WIN32
     ${SRC_DIR}/about_dialogue.cpp
     ${SRC_DIR}/app.h
     ${SRC_DIR}/app.cpp
-    ${SRC_DIR}/app.rc
 )
+
+if(WIN32)
+    list(APPEND GUI_SOURCES ${SRC_DIR}/app.rc)
+endif()
+
+add_executable(${PSITTACULA_GUI_NAME} WIN32 ${GUI_SOURCES})
 
 target_compile_definitions(${PSITTACULA_GUI_NAME} PRIVATE
     PSITTACULA_APP_VERSION="${A_VERSION}"
@@ -79,7 +85,7 @@ target_include_directories(${PSITTACULA_GUI_NAME} PRIVATE ${TOOLS_INCLUDE})
 target_link_libraries(${PSITTACULA_GUI_NAME} PRIVATE ${PSITTACULA_CLI_NAME})
 target_link_libraries(${PSITTACULA_GUI_NAME} PRIVATE ${PSITTACULA_TOOLS_NAME})
 target_link_libraries(${PSITTACULA_GUI_NAME} PRIVATE Threads::Threads)
-target_link_libraries(${PSITTACULA_GUI_NAME} PRIVATE wx::core wx::base wx::aui wx::html)
+target_link_libraries(${PSITTACULA_GUI_NAME} PRIVATE ${wxWidgets_LIBRARIES})
 target_link_libraries(${PSITTACULA_GUI_NAME} PRIVATE md4c::md4c md4c::md4c-html)
 
 # Install rules
