@@ -15,6 +15,12 @@
 #include <wx/textctrl.h>
 #include <wx/stattext.h>
 #include <wx/checkbox.h>
+// For wxIconBundle's (resource name, HINSTANCE) constructor, used by
+// LoadFrameIcon() to load every size stored in the exe's icon resource;
+// wx/msw/wrapwin.h includes <windows.h> (with the usual wx wrappers) for
+// GetModuleHandle(), used to pass the exe module handle to the bundle.
+#include <wx/iconbndl.h>
+#include <wx/msw/wrapwin.h>
 
 #include <fstream>
 #include <filesystem>
@@ -168,6 +174,44 @@ wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_AUINOTEBOOK_PAGE_CHANGED(wxID_ANY, MainFrame::OnDialogueTabChanged)
 wxEND_EVENT_TABLE()
 
+// Frame icon: the same Psittacula logo the exe already carries as a Win32
+// resource (created from ../../share/logo_ft.ico via `1 ICON` in app.rc).
+// Without this call the top-level window gets whatever wx uses as its class
+// fallback (no icon at all: the title bar and taskbar showed a blank/generic
+// glyph). LoadFrameIcon() is called from the MainFrame constructor, so the
+// icon is in place before the window is shown.
+void MainFrame::LoadFrameIcon()
+{
+    // As a resource bundle: the RC file exposes the exe's own .ico (the one
+    // already carried as resource 1) also under the string name "psittacula".
+    // The MSW-only bundle ctor below parses the group-icon resource and adds
+    // one wxIcon per stored size, so the system can pick the best match
+    // (16x16 for the title bar/taskbar button, 32x32 for Alt-Tab) instead of
+    // scaling a single bitmap.
+    // GetModuleHandle(nullptr) = the exe's HINSTANCE (what WinMain receives),
+    // i.e. the module whose resources the RC file was compiled into.
+    wxIconBundle icons("psittacula", ::GetModuleHandle(nullptr));
+    if (!icons.IsEmpty())
+    {
+        SetIcons(icons);
+        return;
+    }
+
+    // Fallbacks in case the named resource cannot be loaded: the same
+    // resource through the single-icon resource handler, then the source
+    // .ico file directly (handy for unusual build layouts).
+    wxIcon from_resource(wxT("psittacula"), wxBITMAP_TYPE_ICO_RESOURCE);
+    if (from_resource.IsOk())
+    {
+        SetIcon(from_resource);
+        return;
+    }
+
+    wxIcon from_file("../../share/logo_ft.ico", wxBITMAP_TYPE_ICO, 32, 32);
+    if (from_file.IsOk())
+        SetIcon(from_file);
+}
+
 MainFrame::MainFrame(const wxString &title)
     : wxFrame(nullptr, wxID_ANY, title, wxDefaultPosition, wxSize(1024, 720))
 {
@@ -176,6 +220,7 @@ MainFrame::MainFrame(const wxString &title)
     CreateMenuBar();
     CreateToolBar();
     CreateLayout();
+    LoadFrameIcon();
 
     m_aui_manager.Update();
 

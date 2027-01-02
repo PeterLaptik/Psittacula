@@ -25,7 +25,24 @@
 #endif
 
 
+// Resource 1 is the default exe icon (Explorer, shortcuts). Resource 101 is
+// the same .ico referenced again so the top-level wxFrame can find it via
+// wxIconBundle("wxAFF", 101) / wxIcon("wxAFF", 101) (MainFame::LoadFrameIcon):
+// wx resolves icon *names*, and named lookups only cover resources that are
+// also present somewhere under a NAME (the APP_EXECUTABLE_RESOURCE alias at
+// name 101), while a bare numbered resource like `1 ICON` stays invisible to
+// them. Referencing the file twice in the RC compiles to two small directory
+// records pointing at the same RT_ICON payloads - not a data duplicate.
+// Resource 1 is the default exe icon (Explorer, shortcuts). The same .ico is
+// referenced again under the string name "psittacula" so the top-level
+// wxFrame can load it at runtime (MainFrame::LoadFrameIcon): wx and the
+// Win32 API resolve icon resources *by name*, and a bare numbered resource
+// like `1 ICON` is invisible to FindResource/LoadIcon called with a name
+// string. Referencing the file twice compiles to two small group-directory
+// records pointing at the same RT_ICON payloads - not a data duplicate.
 1 ICON "../../share/logo_ft.ico"
+
+psittacula ICON "../../share/logo_ft.ico"
 
 
 1 VERSIONINFO

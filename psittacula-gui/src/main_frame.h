@@ -45,6 +45,7 @@ namespace gui {
             void CreateMenuBar();
             void CreateToolBar();
             void CreateLayout();
+            void LoadFrameIcon();
             wxWindow* CreateSidebar();
 
             void OnClose(wxCloseEvent &event);
